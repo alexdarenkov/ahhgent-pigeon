@@ -33,7 +33,7 @@ func run() -> void:
 	var identity: int = bot.get_instance_id()
 	for pass_index in 2:
 		bot.brain.perched = true
-		bot.brain.approach = true
+		bot.brain.plan = bot.brain.Flight.new(bot.position, Vector3(4,0,5), 0.0)
 		bot.position = Vector3(-4.5, 0.03, 3.8)
 		bot.die(Vector3.RIGHT)
 		check(bot.dead and bot.collision_layer == 0 and not bot.can_act(), "No target or input while down")
@@ -51,7 +51,7 @@ func run() -> void:
 		tick(bot, 1)
 		check(not bot.dead and bot.get_instance_id() == identity and bot.model.visible, "Respawn after exactly 180 ticks")
 		check(bot.collision_layer == 2 and bot.get_node("Hitbox").shape.height > 1.2, "Targetable again")
-		check(bot.model.scale.is_equal_approx(Vector3.ONE) and not bot.brain.perched and not bot.brain.approach, "Clean pose and navigation reset")
+		check(bot.model.scale.is_equal_approx(Vector3.ONE) and not bot.brain.perched and bot.brain.plan == null, "Clean pose and navigation reset")
 		check(bot.state == bot.State.IDLE and bot.position.y < 0.1 and bot.velocity == Vector3.ZERO, "Fresh ground spawn")
 		bot.state_time = 0.001
 		tick(bot, 2)

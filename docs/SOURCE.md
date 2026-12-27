@@ -6,6 +6,8 @@
 - [scripts/controls.gd](../scripts/controls.gd)
 - [scripts/pigeon.gd](../scripts/pigeon.gd)
 - [scripts/bot.gd](../scripts/bot.gd)
+- [scripts/flight.gd](../scripts/flight.gd)
+- [scripts/air_pose.gd](../scripts/air_pose.gd)
 - [scripts/visual.gd](../scripts/visual.gd)
 - [scripts/motion.gd](../scripts/motion.gd)
 - [scripts/cover.gd](../scripts/cover.gd)
@@ -22,6 +24,7 @@
 - [tests/benchmark.gd](../tests/benchmark.gd)
 - [tests/capacity.gd](../tests/capacity.gd)
 - [tests/cover.gd](../tests/cover.gd)
+- [tests/flock.gd](../tests/flock.gd)
 - [tests/knockout.gd](../tests/knockout.gd)
 - [tests/local.gd](../tests/local.gd)
 - [tests/network.gd](../tests/network.gd)
@@ -231,6 +234,16 @@ func flock_target(slot: int) -> Vector3:
 	var offset := Vector3.RIGHT.rotated(Vector3.UP, slot * PI * 0.5 + randf_range(-0.36, 0.36))
 	var point := flock_points[slot >> 2] + offset * randf_range(0.65, 1.48)
 	return NavigationServer3D.map_get_closest_point(get_world_3d().navigation_map, point)
+
+func sector_target(cell: int) -> Vector3:
+	var centre := Vector3((cell % 4 - 1.5) * 9, 0, (floori(cell / 4.0) - 1.5) * 9)
+	var point := centre + Vector3(randf_range(-4, 4), 0, randf_range(-4, 4))
+	return NavigationServer3D.map_get_closest_point(get_world_3d().navigation_map, point)
+
+func open_ground() -> Vector3:
+	var p := NavigationServer3D.region_get_random_point($Region.get_rid(), 1, true)
+	p.y = 0.0
+	return p
 
 func spawn_point() -> Vector3:
 	var point := Vector3.ZERO
@@ -787,8 +800,16 @@ func _process(delta: float) -> void:
 	var travel := pose_distance.rotated(Vector3.UP, -smooth_yaw)
 	var yaw_rate := pose_turn / maxf(pose_delta, 0.001)
 	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
+	var clearance := 9.0
+	if is_player and state == State.FLIGHT and travel.y <= 0.0:
+		var ray_start := smoothed + Vector3.UP * 0.08
+		var surface := get_world_3d().direct_space_state.intersect_ray(
+			PhysicsRayQueryParameters3D.create(ray_start, ray_start + Vector3.DOWN * 1.4, 1))
+		if surface:
+			clearance = maxf(0, smoothed.y - surface.position.y)
 	pose_height = model.animate(pose_delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready,
+		flight_time, clearance)
 	model.global_position = smoothed + REST + Vector3.UP * pose_height
 	pose_turn = 0.0
 	pose_delta = 0.0
@@ -800,15 +821,20 @@ func _process(delta: float) -> void:
 ```gdscript
 extends RefCounted
 
+const Flight := preload("res://scripts/flight.gd")
 var turn_in := 0.0
 var turn_target := 0.0
 var perched := false
-var approach := false
 var flight_wait := 0.0
-var destination := Vector3.ZERO
+var plan: Flight
+var route_index := 0
+var last_position := Vector3.ZERO
+var stuck := 0.0
 
 func _init(bird) -> void:
-	flight_wait = 2.0 if bird.slot == 0 else randf_range(32, 115)
+	# Stagger departures, including the first few seconds of a new round.
+	flight_wait = 1.0 + (bird.slot * 7 % 20) * 1.1 + randf_range(0, 0.7)
+	route_index = randi_range(0, 15)
 	idle(bird)
 
 func idle(bird) -> void:
@@ -816,13 +842,69 @@ func idle(bird) -> void:
 	turn_in = randf_range(0.55, 1.65)
 	turn_target = bird.rotation.y
 
+func walk(bird) -> void:
+	route_index += 1
+	var point: Vector3
+	if route_index % 3 == 0:
+		point = bird.game.flock_target(bird.slot)
+	else:
+		# A stride coprime to sixteen visits the whole grid over time.
+		point = bird.game.sector_target((bird.slot + route_index * 5) % 16)
+	if bird.position.distance_squared_to(point) < 6.25:
+		point = bird.game.open_ground()
+	bird.agent.target_position = point
+	bird.change(bird.State.WALK, 24.0)
+	last_position = bird.position
+	stuck = 0.0
+
 func takeoff(bird, point: Vector3) -> void:
-	destination = point
-	bird.change(bird.State.FLIGHT, 2.8)
-	bird.velocity.y = 5.0
+	begin_flight(bird, Flight.new(bird.position, point, 0.0))
+
+func begin_flight(bird, route: Flight) -> void:
+	plan = route
+	perched = false
+	bird.flight_time = -Flight.WINDUP
+	bird.change(bird.State.FLIGHT, plan.duration + Flight.WINDUP)
+	bird.velocity = Vector3.ZERO
+
+func try_depart(bird) -> bool:
+	if not bird.is_on_floor():
+		return false
+	var candidate = Flight.choose(bird, perched)
+	if not candidate:
+		flight_wait = randf_range(2, 5)
+		return false
+	begin_flight(bird, candidate)
+	return true
+
+func fly(bird, delta: float) -> Vector3:
+	bird.flight_time += delta
+	var t: float = bird.flight_time
+	if t <= 0.0:
+		bird.velocity.y = -0.5
+		var away: Vector3 = plan.sample(0.3) - bird.position
+		bird.rotation.y = lerp_angle(bird.rotation.y, atan2(-away.x, -away.z), 1.0 - exp(-18 * delta))
+		return Vector3.ZERO
+	if t < plan.duration:
+		var diff: Vector3 = plan.sample(t) - bird.position
+		bird.velocity.y = clampf(diff.y / delta, -7.5, 10.0)
+		return (diff.slide(Vector3.UP) / delta).limit_length(10.5)
+	# No in-air PECK or teleport if the approach was interrupted.
+	if not bird.is_on_floor():
+		bird.velocity.y = maxf(-6.0, minf(-0.65, bird.velocity.y - 10.0 * delta))
+		return Vector3.ZERO
+	plan = null
+	bird.flight_time = 0.0
+	bird.velocity.y = 0.0
+	perched = bird.position.y > 0.5
+	flight_wait = randf_range(14, 32)
+	bird.change(bird.State.PECK, 1.5)
+	return Vector3.ZERO
 
 func step(bird, delta: float) -> Vector3:
 	flight_wait -= delta
+	if bird.state == bird.State.FLIGHT:
+		return fly(bird, delta)
 	if bird.state == bird.State.IDLE:
 		turn_in -= delta
 		if turn_in <= 0:
@@ -830,37 +912,222 @@ func step(bird, delta: float) -> Vector3:
 			turn_in = randf_range(1.0, 3.0)
 		bird.rotation.y = lerp_angle(bird.rotation.y, turn_target, 1.0 - exp(-12.0 * delta))
 		if bird.state_time <= 0:
+			if (perched or flight_wait <= 0.0) and try_depart(bird):
+				return Vector3.ZERO
 			if perched:
-				takeoff(bird, Vector3(bird.position.x, 0, 8.0))
+				idle(bird)
 			else:
-				approach = flight_wait <= 0
-				var point: Vector3 = bird.game.flock_target(bird.slot)
-				if approach:
-					point = Vector3(randf_range(-3.0,3.0), 0, 8.1)
-				bird.agent.target_position = point
-				bird.change(bird.State.WALK, 24.0)
+				walk(bird)
 	elif bird.state == bird.State.WALK:
+		if flight_wait <= 0.0 and try_depart(bird):
+			return Vector3.ZERO
 		var next: Vector3 = bird.agent.get_next_path_position()
-		if bird.agent.is_navigation_finished() or bird.state_time <= 0:
-			if approach and bird.position.distance_to(bird.agent.target_position) < 0.7:
-				takeoff(bird, Vector3(bird.position.x, 0.98, 10.85))
-			else:
-				bird.change(bird.State.PECK, 1.5)
+		if bird.position.distance_squared_to(last_position) > 0.04:
+			stuck = 0.0
+			last_position = bird.position
+		stuck += delta
+		if bird.agent.is_navigation_finished() or bird.state_time <= 0.0:
+			bird.change(bird.State.PECK, 1.5)
+		elif stuck > 1.0:
+			walk(bird)
 		else:
 			return (next - bird.position).slide(Vector3.UP).normalized() * bird.SPEED
 	elif bird.state == bird.State.PECK and bird.state_time <= 0:
 		idle(bird)
-	elif bird.state == bird.State.FLIGHT:
-		var diff: Vector3 = (destination - bird.position).slide(Vector3.UP)
-		if (diff.length() < 0.18 and bird.is_on_floor() and bird.velocity.y <= 0) or bird.state_time <= 0:
-			perched = bird.position.y > 0.6
-			flight_wait = randf_range(48, 135)
-			approach = false
-			bird.change(bird.State.PECK, 1.5)
-		else:
-			bird.velocity.y = maxf(-3.0, bird.velocity.y - 9.4 * delta)
-			return diff.limit_length(bird.SPEED * delta) / delta
 	return Vector3.ZERO
+```
+
+## [scripts/flight.gd](../scripts/flight.gd)
+
+```gdscript
+extends RefCounted
+
+# A plan is evaluated only by the server. The actor still uses move_and_slide
+# and replicates its normal position, yaw and flight clock.
+const WINDUP := 0.15
+const MAX_AIRBORNE := 6
+const TREE_CENTRES := [Vector2(12,14), Vector2(14,12)]
+var origin: Vector3
+var target: Vector3
+var bend: Vector3
+var duration: float
+var altitude: float
+var climb: float
+var descent: float
+
+func _init(start: Vector3, end: Vector3, curve: float) -> void:
+	origin = start
+	target = end
+	var horizontal := (end - start).slide(Vector3.UP)
+	var distance := horizontal.length()
+	bend = horizontal.normalized().cross(Vector3.UP) * curve
+	duration = maxf(1.55, distance / 6.9 + 1.13)
+	var clearance := clampf(distance * 0.32, 1.3, 5.7)
+	altitude = maxf(maxf(origin.y, target.y) + 1.45, clearance + randf_range(0.15, 0.95))
+	climb = minf(duration * 0.42, 0.65 + (altitude - origin.y) * 0.13)
+	descent = minf(duration * 0.48, 0.72 + (altitude - target.y) * 0.18)
+
+func sample(seconds: float) -> Vector3:
+	var t := clampf(seconds / duration, 0, 1)
+	# Ease into the turn and brake before the feet extend.
+	var u := t - sin(TAU * t) * 0.78 / TAU
+	var p := origin.lerp(target, u) + bend * sin(u * PI)
+	var up := clampf(seconds / climb, 0, 1)
+	var down := smoothstep(duration - descent, duration, seconds)
+	p.y = lerpf(origin.y, altitude, up * (2.0 - up))
+	p.y = lerpf(p.y, target.y, down)
+	return p
+
+func clear_path(bird) -> bool:
+	var space: PhysicsDirectSpaceState3D = bird.get_world_3d().direct_space_state
+	var query := PhysicsShapeQueryParameters3D.new()
+	var sphere := SphereShape3D.new()
+	sphere.radius = 0.36
+	query.shape = sphere
+	query.collision_mask = 1
+	var count := ceili(duration * 10.0)
+	var previous := origin
+	for i in range(1, count + 1):
+		var p := sample(duration * i / count)
+		if maxf(absf(p.x), absf(p.z)) > 18.9:
+			return false
+		# Fine foliage is decorative and absent from the collision map.
+		if p.y > 0.9 and p.y < 6.2:
+			var quadrant := Vector2(absf(p.x), absf(p.z))
+			for tree in TREE_CENTRES:
+				if quadrant.distance_squared_to(tree) < 6.25:
+					return false
+		query.transform = Transform3D(Basis.IDENTITY, previous + Vector3.UP * 0.44)
+		query.motion = p - previous
+		if space.cast_motion(query)[0] < 0.999:
+			return false
+		previous = p
+	return true
+
+static func perch(game, index: int) -> Vector3:
+	var sign_x := 1.0 if randf() > 0.5 else -1.0
+	match index:
+		0, 1:
+			var roof: Node3D = game.get_node("Region/CorniceNorth" if index == 0 else "Region/CorniceSouth")
+			return roof.to_global(Vector3(sign_x * randf_range(0.54, 1.06), 0.09, randf_range(-0.57, 0.57)))
+		2, 3:
+			var seat: Node3D = game.get_node("Region/BenchLeft/Seat" if index == 2 else "Region/BenchRight/Seat")
+			return seat.to_global(Vector3(sign_x * randf_range(0.52, 1.24), 0.085, 0.21))
+		_:
+			return Vector3(randf_range(-3.3, 3.3), 0.98, randf_range(10.25, 12.38))
+
+static func choose(bird, from_roof: bool):
+	var others: Array = bird.game.actors.get_children()
+	var flights := []
+	for other in others:
+		if not other.is_player and not other.dead and other.state == other.State.FLIGHT and other.brain.plan:
+			flights.append(other)
+	if flights.size() >= MAX_AIRBORNE:
+		return null
+	var elevated := not from_roof and randf() < 0.46
+	var first := randi_range(0, 4)
+	for attempt in 12:
+		var point: Vector3
+		if elevated and attempt < 5:
+			point = perch(bird.game, (first + attempt) % 5)
+		else:
+			point = bird.game.open_ground()
+		var distance: float = bird.position.distance_to(point)
+		if distance < (9.0 if attempt < 8 else 5.0) or distance > 34.0:
+			continue
+		var busy := false
+		for other in others:
+			if other != bird and not other.dead and other.position.distance_squared_to(point) < 1.8:
+				busy = true
+				break
+		if busy:
+			continue
+		var arc = new(bird.position, point, randf_range(-1.0, 1.0) * minf(4.5, distance * 0.2))
+		for other in flights:
+			var route = other.brain.plan
+			if point.distance_squared_to(route.target) < 2.0:
+				busy = true
+				break
+			for step in range(1, 1 + ceili(arc.duration * 4.0)):
+				var t := step * 0.25
+				if arc.sample(t).distance_squared_to(route.sample(other.flight_time + t)) < 2.25:
+					busy = true
+					break
+			if busy:
+				break
+		if not busy and arc.clear_path(bird):
+			return arc
+	return null
+```
+
+## [scripts/air_pose.gd](../scripts/air_pose.gd)
+
+```gdscript
+extends RefCounted
+
+# Sample the replicated flight clock between network packets. All secondary
+# motion stays local, including wrist lag and a short flare on touchdown.
+var age := 0.0
+var lift := 0.0
+var feet := 0.0
+var brake := 0.0
+var push := 0.0
+var beat := 0.0
+var wrist := 0.0
+var attitude := 0.0
+var height := 0.0
+var climb_rate := 0.0
+var bank := 0.0
+var phase := 0.0
+var power := 0.0
+
+func advance(dt: float, flying: bool, entering: bool, stamp: float, remaining: float,
+		rise: float, turn: float, ground_clearance: float) -> void:
+	var k := 1.0 - exp(-15.0 * dt)
+	if not flying:
+		lift = move_toward(lift, 0.0, dt * 4.8)
+		feet = move_toward(feet, 0.0, dt * 9.0)
+		brake = move_toward(brake, 0.0, dt * 5.0)
+		push = 0.0
+		beat = lerpf(beat, 0.18, k)
+		wrist = move_toward(wrist, 0.0, dt * 6)
+		attitude = move_toward(attitude, 0.0, dt * 3.5)
+		height = move_toward(height, 0.0, dt * 0.85)
+		bank = lerpf(bank, 0.0, k)
+		return
+	if entering:
+		age = maxf(stamp, -0.15)
+		climb_rate = 0.0
+		power = 1.0
+	elif stamp < -0.5:
+		age += dt
+	else:
+		age = clampf(age + dt, stamp - 0.04, stamp + 0.05)
+	var vertical := clampf(rise / maxf(dt, 0.001), -9.0, 9.0)
+	climb_rate = lerpf(climb_rate, vertical, 1.0 - exp(-9 * dt))
+	var flare := 0.0
+	if remaining > 0.0:
+		flare = 1.0 - smoothstep(0.08, 0.72, remaining)
+	elif climb_rate < -0.2:
+		flare = 1.0 - smoothstep(0.15, 1.18, ground_clearance)
+	brake = lerpf(brake, flare, k)
+	push = sin(PI * smoothstep(-0.15, 0.015, age))
+	lift = smoothstep(-0.09, 0.15, age)
+	feet = smoothstep(0.0, 0.24, age) * (1.0 - brake)
+	# Alternate a short powered burst with gliding. During a climb the
+	# downstroke stays strong. The wing tips trail the leading edge.
+	var pulse := smoothstep(-0.3, 0.45, sin(age * 3.9 + 1.0))
+	var effort := maxf(1.0 - smoothstep(0.5, 1.1, age), smoothstep(0.2, 3.5, climb_rate))
+	var cruise := 0.08 + 0.69 * pulse * smoothstep(-2.7, 0.2, climb_rate)
+	power = lerpf(power, maxf(effort, cruise), k)
+	# Use the same stroke phase even when a client joins in mid-flight.
+	phase = 1.15 + TAU * (3.45 * age + 0.54 * (1.0 - exp(-1.6 * maxf(age, 0.0))))
+	var wave := sin(phase + 0.18 * sin(phase))
+	beat = lerpf(0.11 + power * (0.16 + 0.78 * wave), 0.68, brake)
+	wrist = (-cos(phase) * 0.81 - 0.26 * wave) * power * (1.0 - brake)
+	height = -0.064 * push - 0.034 * wave * power * lift
+	attitude = lerpf(-0.46 + clampf(climb_rate * 0.054, -0.22, 0.39), 0.07, brake) * lift
+	bank = lerpf(bank, clampf(turn * 1.3, -0.49, 0.49) * feet, k)
 ```
 
 ## [scripts/visual.gd](../scripts/visual.gd)
@@ -1044,8 +1311,9 @@ func draw_pose(delta: float, armed: bool, id: int, pitch: float, yaw: float, int
 
 func animate(delta: float, clip: String, remaining: float, armed: bool, exposed: bool,
 		weapon_id := 0, pitch := -0.2, yaw_offset := 0.0, travel := Vector3.ZERO,
-		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0) -> float:
-	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready)
+		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0,
+		flight_stamp := -1.0, clearance := 9.0) -> float:
+	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready, flight_stamp, clearance)
 	var wind := draw_pose(delta, armed, weapon_id, pitch, yaw_offset, clip in ["ROLL", "PECK"])
 	set_outline(exposed)
 	if last_clip != clip:
@@ -1087,6 +1355,8 @@ var still_time := 0.0
 var travel_dir := Vector3.FORWARD
 var dip := 0.0
 var spread := 0.0
+var air := preload("res://scripts/air_pose.gd").new()
+var peck_time := 0.0
 var cover := 0.0
 var cover_side := 1.0
 var turn := 0.0
@@ -1101,9 +1371,11 @@ var wall := preload("res://scripts/cover.gd").new()
 var previous := ""
 
 func advance(delta: float, clip: String, remaining: float, travel: Vector3,
-		side: float, yaw_rate: float, armed: bool, edge := false, ready := 0.0) -> void:
+		side: float, yaw_rate: float, armed: bool, edge := false, ready := 0.0,
+		flight_stamp := -1.0, clearance := 9.0) -> void:
 	clock += delta
 	var ground := clip in ["WALK", "COVER", "AIMING"]
+	var rise := travel.y
 	travel.y = 0.0
 	var distance := travel.length() if ground and travel.length_squared() < 0.25 else 0.0
 	if distance > 0.0001:
@@ -1120,9 +1392,12 @@ func advance(delta: float, clip: String, remaining: float, travel: Vector3,
 		still_time = 0.0
 	var moving := clampf(recent_speed / 0.85, 0.0, 1.0)
 	stride = move_toward(stride, moving, delta * (11.0 if ground else 15.0))
-	dip = move_toward(dip, float(clip == "PECK"), delta * 11.0)
-	spread = move_toward(spread, float(clip == "FLIGHT"), delta * 7.0)
+	peck_time = peck_time + delta if clip == "PECK" else 0.0
+	var pecking := clip == "PECK" and previous != "FLIGHT" and landing < 0.45
+	dip = move_toward(dip, float(pecking), delta * 9.0)
 	turn = lerpf(turn, clampf(yaw_rate * 0.09, -1, 1), 1.0 - exp(-14 * delta))
+	air.advance(delta, clip == "FLIGHT", previous != "FLIGHT", flight_stamp, remaining, rise, turn, clearance)
+	spread = air.lift
 	var at_wall := clip == "COVER"
 	if at_wall:
 		cover_side = side
@@ -1172,19 +1447,20 @@ func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) 
 	var lift := absf(swing)
 	var lean := -turn * 0.105 * (1.0 - brace) + flank * (0.105 + 0.087 * wall.contact - 0.19 * peek)
 	var crouch := brace * 0.059 + draw * 0.028 + peek * 0.028 + compression + wind * 0.035
-	var bounce := lift * 0.034 - crouch + 0.006 * sin(clock * 3.6) * (1.0 - weight)
+	var bounce := air.height + lift * lift * 0.034 - crouch + 0.006 * sin(clock * 3.6) * (1.0 - weight)
 	var gait := fposmod(phase * 2.0, 1.0)
-	var nod := (1.0 - smoothstep(0.1, 0.8, gait) + smoothstep(0.8, 1.0, gait)) * weight
-	head.set_blend_shape_value(0, dip * (0.94 + 0.06 * cos(clock * 17)))
-	head.set_blend_shape_value(1, nod * (1.0 - 0.6 * draw) + 0.14 * brace + 0.65 * peek)
+	var nod := (1.0 - smoothstep(0.08, 0.74, gait) + smoothstep(0.74, 1.0, gait)) * weight
+	head.set_blend_shape_value(0, dip * (0.85 + 0.15 * cos(peck_time * 18.0 + 2.2)))
+	head.set_blend_shape_value(1, nod * (1.0 - 0.6 * draw) + 0.14 * brace + 0.65 * peek + 0.62 * air.feet)
 	head.set_blend_shape_value(2, curl)
 	head.set_blend_shape_value(3, maxf(0, -look) * (1.0 - curl - dip))
 	head.set_blend_shape_value(4, maxf(0, look) * (1.0 - curl - dip))
-	head.set_blend_shape_value(5, (0.35 * brace + 0.34 * wall.contact + 0.27 * peek + 0.18 * draw + 0.3 * wind) * (1.0 - curl))
-	rig.rotation.x = -PI/4 * dip
-	var pitch := -0.076 * weight + 0.035 * brace - 0.17 * peek - 0.13 * wall.plant + 0.046 * kick - landing * 0.14
-	var sway := (swing * 0.059 + lean + 0.1 * wind) * (1.0 - curl)
-	var twist := swing * 0.046 + wind * 0.19 - draw * 0.087
+	head.set_blend_shape_value(5, (0.38 * air.push + 0.35 * brace + 0.34 * wall.contact + 0.27 * peek + 0.18 * draw + 0.3 * wind) * (1.0 - curl))
+	head.set_blend_shape_value(6, clampf(-air.attitude * 1.43, 0.0, 1.0))
+	rig.rotation.x = -PI/4 * smoothstep(0.0, 1.0, dip)
+	var pitch := air.attitude - 0.076 * weight + 0.035 * brace - 0.17 * peek - 0.13 * wall.plant + 0.046 * kick - landing * 0.14
+	var sway := (air.bank + swing * 0.048 + lean + 0.1 * wind) * (1.0 - curl)
+	var twist := swing * 0.036 + wind * 0.19 - draw * 0.087
 	twist += flank * (0.08 + 0.12 * wall.contact - 0.095 * peek) - cover_side * 0.26 * wall.plant
 	var torso := Basis.from_euler(Vector3(pitch, twist, sway))
 	var tuck := 0.0
@@ -1205,13 +1481,14 @@ func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) 
 	body.position.x += flank * (-0.032 + 0.085 * peek) + 0.044 * cover_side * wall.plant
 	body.position.z += 0.045 * wall.plant - 0.105 * peek
 	tail.set_blend_shape_value(0, maxf(curl, brace * (0.19 + 0.24 * wall.contact)))
-	tail.rotation = Vector3(-0.10 * weight - 0.17 * brace - 0.23 * spread - 0.15 * crouch,
+	tail.set_blend_shape_value(1, spread * (0.38 + 0.62 * air.brake))
+	tail.rotation = Vector3(-0.10 * weight - 0.17 * brace + spread * (0.04 + 0.27 * air.brake + 0.06 * air.beat) - 0.15 * crouch,
 		-swing * 0.105 - turn * 0.12 + flank * 0.13, -sway * 0.52)
 	for side in [-1, 1]:
 		var leg: MeshInstance3D = body.get_node("LeftLeg" if side < 0 else "RightLeg")
 		var wing: MeshInstance3D = body.get_node("LeftWing" if side < 0 else "RightWing")
 		foot(leg, rest[leg], side, weight, bounce, body)
-		wing_pose(wing, side, swing, wind, brace, draw)
+		wing_pose(wing, side, swing, wind, brace, draw, pitch)
 	return bounce - dip * 0.14
 
 func foot(leg: MeshInstance3D, base: Transform3D, side: float, weight: float,
@@ -1219,38 +1496,43 @@ func foot(leg: MeshInstance3D, base: Transform3D, side: float, weight: float,
 	var t := fposmod(phase + (0.5 if side < 0 else 0.0), 1.0)
 	# The support foot moves back at ground speed. The other foot lifts,
 	# travels past it and lands toe-first without translating the hip.
-	var air := maxf(0.0, (t - 0.5) * 2.0)
-	var reach := (0.25 - t if t <= 0.5 else smoothstep(0, 1, air) * 0.5 - 0.25) * CYCLE
+	var airborne_phase := maxf(0.0, (t - 0.5) * 2.0)
+	var reach := (0.25 - t if t <= 0.5 else smoothstep(0, 1, airborne_phase) * 0.5 - 0.25) * CYCLE
 	var step := travel_dir * reach * weight
-	var arc := sin(PI * air) * weight
-	var ground := (1.0 - curl) * (1.0 - spread)
+	var arc := sin(PI * airborne_phase) * weight
+	arc *= 0.55 + 0.45 * arc
+	var ground := (1.0 - curl) * (1.0 - air.feet)
 	var ankle := base.origin + Vector3.DOWN * 0.305
-	var fix := body.transform.affine_inverse() * (ankle + Vector3.DOWN * bounce) - ankle
+	var fix := body.transform.affine_inverse() * (ankle + Vector3.DOWN * (bounce - air.height * spread)) - ankle
 	var lead := side == cover_side
 	var pivot := wall.plant if lead else wall.contact
 	var lateral := (step.x + side * 0.031 * cover + fix.x) * ground
-	var fore := (step.z + fix.z + -side * cover_side * 0.066 * cover) * ground
+	var fore := (step.z + fix.z - side * cover_side * 0.066 * cover) * ground
 	var vertical := (0.105 * arc + 0.072 * pivot + fix.y + (0.17 + 0.09 * (1.0 - smoothstep(0.2, 0.4, roll))) * curl) * ground
 	leg.set_blend_shape_value(0, clampf(-fore / 0.24, -1.0, 1.0))
 	leg.set_blend_shape_value(1, clampf(lateral / 0.24, -1.0, 1.0))
 	leg.set_blend_shape_value(2, clampf(vertical / 0.18, -0.5, 1.0))
-	leg.position = base.origin + Vector3(-side * 0.047 * curl, dip * 0.14 + 0.085 * spread + curl * 0.08, 0.086 * spread)
+	leg.position = base.origin + Vector3(-side * 0.047 * curl, dip * 0.14 + 0.083 * air.feet + curl * 0.08, 0.082 * air.feet - 0.048 * air.brake)
 	leg.position = leg.position.rotated(Vector3.RIGHT, PI/4 * dip)
-	leg.rotation = Vector3(PI/4 * dip - 0.83 * spread - 1.12 * curl - arc * 0.145,
+	leg.rotation = Vector3(PI/4 * dip - 0.98 * air.feet + 0.19 * air.brake - 1.12 * curl - arc * 0.145,
 		-side * cover * 0.21, 0)
 
 func wing_pose(wing: MeshInstance3D, side: float, swing: float, wind: float,
-		brace: float, draw: float) -> void:
+		brace: float, draw: float, pitch: float) -> void:
 	if not wing.visible:
 		return
 	var opening := 0.21 * wind if side > 0 else 0.09 * draw + 0.14 * wind
 	var outer := 1.0 if side == cover_side else 0.0
 	opening += outer * (0.42 * wall.plant + 0.12 * wall.settle) - (1.0 - outer) * 0.06 * brace
 	var feather := swing * 0.075 - 0.12 * brace + 0.069 * landing + 0.23 * wall.plant * outer
-	var yaw := side * (spread * 1.47 + opening + swing * side * 0.025)
-	var tilt := side * (spread * (0.28 + 0.8 * sin(clock * 22)) + 0.024 * sin(clock * 3.6) - curl * 0.12)
+	var yaw := side * (spread * (1.48 - 0.18 * air.brake) + opening + swing * side * 0.025)
+	var tilt := side * (spread * air.beat + 0.024 * sin(clock * 3.6) - curl * 0.12)
+	var open_index := 1 if side < 0 else 2
 	wing.set_blend_shape_value(0, maxf(curl, brace * (0.26 - 0.12 * outer + 0.17 * wall.contact)))
-	wing.basis = Basis(Vector3.BACK, tilt) * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, feather)
+	wing.set_blend_shape_value(open_index, spread)
+	wing.set_blend_shape_value(open_index + 1, air.wrist * spread)
+	var counter := Basis(Vector3.RIGHT, -pitch * spread * 0.86)
+	wing.basis = counter * Basis(Vector3.BACK, tilt) * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, feather)
 ```
 
 ## [scripts/cover.gd](../scripts/cover.gd)
@@ -1985,7 +2267,7 @@ func graphics_text(mode: String) -> void:
 
 func build_menu() -> void:
 	menu.draw.connect(draw_menu)
-	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ", 106, 72, 15, GOLD)
+	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ     /     v%s" % ProjectSettings.get_setting("application/config/version"), 106, 72, 15, GOLD)
 	var wordmark := Node2D.new()
 	wordmark.position = Vector2(81, 94)
 	wordmark.skew = 0.117
@@ -2425,6 +2707,7 @@ tuck=torso.shape_key_add(name='Tuck')
 left=torso.shape_key_add(name='CheckLeft')
 right=torso.shape_key_add(name='CheckRight')
 low=torso.shape_key_add(name='Low')
+sight=torso.shape_key_add(name='LookAhead')
 pivot=Vector((0,.14,.14))
 for i,v in enumerate(torso.data.vertices):
     t=min(1,max(0,(v.co.z-.072)/.4))
@@ -2437,6 +2720,9 @@ for i,v in enumerate(torso.data.vertices):
     for key,sign in ((left,1),(right,-1)):
         turn=Matrix.Rotation(sign*.79*glance,3,'Z')
         key.data[i].co=neck+turn@(v.co-neck)+Vector((-sign*.046,0,-.012))*glance
+    # Counter the body pitch during flight without rotating the whole neck.
+    skull=Vector((0,.33,.50))
+    sight.data[i].co=skull+Matrix.Rotation(.58*glance,3,'X')@(v.co-skull)
     low.data[i].co=v.co+Vector((0,.081,-.135))*weight
     pivot_tuck=Vector((0,.19,.24))
     tuck.data[i].co=pivot_tuck+Matrix.Rotation(-1.19*weight,3,'X')@(v.co-pivot_tuck)
@@ -2491,6 +2777,30 @@ for i,v in enumerate(part.data.vertices):
     x,y,z=curve_wing(r,tau*j/22)
     p=shoulder+sweep@(Vector((x,z,-y))-shoulder)
     reach.data[i].co=Vector((p.x,-p.z,p.y-.055))-part.location
+# Flight surfaces share topology with the folded wings. The runtime pivots
+# the long axis out of the back and drives the outer wrist independently.
+for side,sgn in (('Left',-1),('Right',1)):
+    part=group.objects[side+'Wing']
+    opened=part.shape_key_add(name='Open')
+    bend=part.shape_key_add(name='Wrist')
+    for i,v in enumerate(part.data.vertices):
+        ring,j=divmod(i,22)
+        u=ring/36
+        t=tau*j/22
+        width=(.175+.18*sin(pi*u))*(1-u**4.7)+.008
+        center=-.108+.102*sin(pi*u)-.14*u**3
+        edge=sin(t)
+        span=1.24*u-.051*cos(t)**2*u**3
+        camber=.067*sin(pi*u)+.033*cos(t)**2
+        thick=.082*(1-u)**1.9+.008
+        opened.data[i].co=Vector((sgn*(center+width*edge),-span,camber-thick*cos(t)))
+        tip=max(0,(u-.42)/.58)**1.65
+        bend.data[i].co=v.co+Vector((-.09*sgn*tip,.095*tip,.36*tip))
+part=group.objects['Tail']
+fan=part.shape_key_add(name='Fan')
+for i,v in enumerate(part.data.vertices):
+    u=min(1,max(0,-v.co.y/.53))
+    fan.data[i].co=v.co+Vector((v.co.x*1.85*u,0,.075*u*u))
 save()
 start('Fold')
 loft('WingGrip',grasp,curve_wing,lambda i:'Bars' if i in (4,6) else 'Coverts' if i<8 else 'Primaries',n=18,steps=3)
@@ -2750,6 +3060,100 @@ func run() -> void:
 	quit(int(failures > 0))
 ```
 
+## [tests/flock.gd](../tests/flock.gd)
+
+```gdscript
+extends SceneTree
+
+var failed := 0
+var flights := 0
+var landed := 0
+var missed := 0
+var long_flights := 0
+var peak_height := 0.0
+var max_air := 0
+var min_active := 20
+var ground := {}
+var sky := {}
+var sites := {}
+var pilots := {}
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func check(ok: bool, label: String) -> void:
+	print("PASS " if ok else "FAIL ", label)
+	if not ok:
+		failed += 1
+
+func cell(p: Vector3) -> Vector2i:
+	return Vector2i(clampi(floori((p.x + 20) / 10), 0, 3), clampi(floori((p.z + 20) / 10), 0, 3))
+
+func run() -> void:
+	var args := OS.get_cmdline_user_args()
+	seed(27413 if args.is_empty() else int(args[0]))
+	var game = load("res://scenes/Main.tscn").instantiate()
+	root.add_child(game)
+	await physics_frame
+	await physics_frame
+	await game.start(true, "", 18791)
+	var bots: Array = game.actors.get_children()
+	bots.erase(game.local_bird)
+	for b in bots:
+		b.set_process(false)
+	var targets := {}
+	var invalid := false
+	for tick in 60 * 120:
+		await physics_frame
+		var air := 0
+		for b in bots:
+			var p: Vector3 = b.position
+			if not p.is_finite() or absf(p.x) > 19.21 or absf(p.z) > 19.21 or p.y < -0.12 or b.state in [b.State.COVER,b.State.ROLL,b.State.AIMING]:
+				invalid = true
+			if b.state == b.State.FLIGHT:
+				air += 1
+				if p.y > 2.0:
+					sky[cell(p)] = true
+				peak_height = maxf(peak_height, p.y)
+				if not targets.has(b):
+					var plan = b.brain.plan
+					targets[b] = plan.target
+					flights += 1
+					pilots[b] = true
+					if plan.origin.distance_to(plan.target) > 15.0:
+						long_flights += 1
+				if b.flight_time > 10.0:
+					invalid = true
+			else:
+				if targets.has(b):
+					landed += 1
+					if p.distance_to(targets[b]) > 0.27 or not b.is_on_floor():
+						if missed < 5:
+							print("Deviation ",p," goal ",targets[b])
+						missed += 1
+					if p.y > 0.5:
+						sites[Vector2i(signi(roundi(p.x)) if p.z < 9 else 0, roundi(p.y * 10))] = true
+					targets.erase(b)
+				if b.state == b.State.WALK and p.y < 0.2:
+					ground[cell(p)] = true
+		max_air = maxi(max_air, air)
+		min_active = mini(min_active, bots.size() - air)
+	print("Flights ", flights, " landed ", landed, " missed ", missed, " long ", long_flights,
+		" maximum Y ",peak_height," concurrent ",max_air," perches ",sites.keys())
+	check(not invalid, "All positions valid and no spy actions")
+	check(ground.size() == 16, "Walked in all 16 cells")
+	check(sky.size() >= 12, "Air routes span the map")
+	check(pilots.size() == 20, "All 20 bots took off")
+	check(max_air <= 6 and min_active >= 14, "Ground population maintained")
+	check(long_flights >= 15 and peak_height > 4.0, "Sustained high flights")
+	check(sites.size() == 5, "Both kiosks, both benches and the low roof")
+	check(landed > 40 and missed == 0, "Planned touchdowns reached")
+	game.leave()
+	await process_frame
+	print("FAILURES ", failed)
+	quit(int(failed > 0))
+```
+
 ## [tests/knockout.gd](../tests/knockout.gd)
 
 ```gdscript
@@ -2788,7 +3192,7 @@ func run() -> void:
 	var identity: int = bot.get_instance_id()
 	for pass_index in 2:
 		bot.brain.perched = true
-		bot.brain.approach = true
+		bot.brain.plan = bot.brain.Flight.new(bot.position, Vector3(4,0,5), 0.0)
 		bot.position = Vector3(-4.5, 0.03, 3.8)
 		bot.die(Vector3.RIGHT)
 		check(bot.dead and bot.collision_layer == 0 and not bot.can_act(), "No target or input while down")
@@ -2806,7 +3210,7 @@ func run() -> void:
 		tick(bot, 1)
 		check(not bot.dead and bot.get_instance_id() == identity and bot.model.visible, "Respawn after exactly 180 ticks")
 		check(bot.collision_layer == 2 and bot.get_node("Hitbox").shape.height > 1.2, "Targetable again")
-		check(bot.model.scale.is_equal_approx(Vector3.ONE) and not bot.brain.perched and not bot.brain.approach, "Clean pose and navigation reset")
+		check(bot.model.scale.is_equal_approx(Vector3.ONE) and not bot.brain.perched and bot.brain.plan == null, "Clean pose and navigation reset")
 		check(bot.state == bot.State.IDLE and bot.position.y < 0.1 and bot.velocity == Vector3.ZERO, "Fresh ground spawn")
 		bot.state_time = 0.001
 		tick(bot, 2)
@@ -2949,7 +3353,11 @@ func run() -> void:
 	await create_timer(1.3).timeout
 	check(bird.is_on_floor() and absf(bird.position.y - 0.98)<0.04, "Roof landing")
 	# Route across the right bench, forcing a path around its edges.
-	bot.brain.approach = false
+	bot.brain.flight_wait = 30.0
+	bot.brain.plan = null
+	bot.brain.perched = false
+	bot.flight_time = 0.0
+	bot.velocity = Vector3.ZERO
 	bot.position = Vector3(5, 0.02, 1)
 	bot.agent.target_position = Vector3(5, 0, -5)
 	bot.state = bot.State.WALK
@@ -3032,6 +3440,8 @@ func host_test() -> void:
 		bot.state_time = 30.0
 	host.position = Vector3(0, 0.03, -4)
 	guest.position = Vector3(0, 0.03, 2)
+	var pilot = game.actors.get_node("Bot_19")
+	pilot.brain.takeoff(pilot, Vector3(8.4, 3.09, 5.8))
 	var dummy = game.actors.get_node("Bot_00")
 	dummy.position = Vector3(0, 0.03, -7)
 	check(await wait_for(func(): return guest.is_pecking), "Remote E")
@@ -3047,6 +3457,7 @@ func host_test() -> void:
 	await create_timer(1.8).timeout
 	check(absf(before.distance_to(guest.position) - 1.73) < 0.32, "Slowed despite movement input")
 	check(await wait_for(func(): return not host.dead and not guest.is_exposed), "Respawn and penalty clear")
+	check(pilot.brain.perched and pilot.is_on_floor() and absf(pilot.position.y - 3.09) < 0.04, "Kiosk landing on server")
 	check(not dummy.dead and dummy.collision_layer == 2 and dummy.state == dummy.State.IDLE, "Bot respawn and AI reset")
 	check(host.position.distance_to(Vector3(0,0,-4)) > 0.1, "New spawn")
 	check(await wait_for(func(): return guest.state == guest.State.ROLL), "Remote roll")
@@ -3074,6 +3485,8 @@ func client_test() -> void:
 	game.fire.rpc_id(1, 0.0, -0.16)
 	game.action.rpc_id(1, "peck")
 	check(await wait_for(func(): return guest.is_pecking), "Peck synchronized")
+	var pilot = game.actors.get_node("Bot_19")
+	check(await wait_for(func(): return pilot.state == pilot.State.FLIGHT and pilot.model.motion.spread > 0.8, 0.45), "Replicated wing deployment")
 	game.action.rpc_id(1, "weapon")
 	await create_timer(0.4).timeout
 	check(not guest.has_weapon and not host.dead, "No weapon while pecking, no unarmed shot")
@@ -3100,6 +3513,7 @@ func client_test() -> void:
 		await create_timer(0.18).timeout
 	check(not guest.dead and guest.is_exposed and guest.model.highlighted, "Red outline")
 	check(await wait_for(func(): return not guest.is_exposed and not host.dead), "Timers replicated")
+	check(pilot.state != pilot.State.FLIGHT and absf(pilot.position.y - 3.09) < 0.04 and pilot.model.motion.spread < 0.01, "Replicated kiosk landing")
 	check(await wait_for(func(): return not victim.dead and victim.model.visible and victim.collision_layer == 2), "Same bot respawned on client")
 	var old_z: float = guest.position.z
 	for i in 5:
@@ -3204,6 +3618,26 @@ func run() -> void:
 		for frame in 24:
 			v.animate(STEP, "IDLE", 0, false, false)
 		check(is_zero_approx(v.motion.landing) and v.get_node("Body").transform.is_finite(), "Recovery")
+	v.reset_pose()
+	v.animate(STEP, "FLIGHT", 4.1, false, false, 0, 0, 0, Vector3.ZERO, 1, 0, false, 0, -0.08)
+	check(v.motion.air.push > 0.85 and v.motion.spread < 0.1, "Anticipation before takeoff")
+	var max_beat := -2.0
+	var min_beat := 2.0
+	for frame in 240:
+		var t := frame * STEP
+		v.animate(STEP, "FLIGHT", 4.0 - t, false, false, 0, 0, 0, Vector3.FORWARD * 0.1, 1, 0.6, false, 0, t)
+		if frame in range(15, 45):
+			max_beat = maxf(v.motion.air.beat, max_beat)
+			min_beat = minf(v.motion.air.beat, min_beat)
+		if frame == 60:
+			check(wing.get_blend_shape_value(2) > 0.98 and v.motion.air.feet > 0.95, "Open primaries, feet tucked")
+		if frame == 155:
+			check(v.motion.air.power < 0.32, "Gliding between powered strokes")
+	check(max_beat - min_beat > 1.0, "Full beat amplitude")
+	check(v.motion.air.feet < 0.1 and v.motion.air.brake > 0.9, "Flare and extend feet")
+	for frame in 20:
+		v.animate(STEP, "PECK", 1.5 - frame * STEP, false, false)
+	check(is_zero_approx(wing.get_blend_shape_value(2)) and is_zero_approx(v.motion.air.lift) and v.motion.dip > 0.95, "Fold wings before pecking")
 	v.free()
 	print("FAILURES ", failures)
 	quit(int(failures > 0))

@@ -134,7 +134,7 @@ func graphics_text(mode: String) -> void:
 
 func build_menu() -> void:
 	menu.draw.connect(draw_menu)
-	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ", 106, 72, 15, GOLD)
+	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ     /     v%s" % ProjectSettings.get_setting("application/config/version"), 106, 72, 15, GOLD)
 	var wordmark := Node2D.new()
 	wordmark.position = Vector2(81, 94)
 	wordmark.skew = 0.117

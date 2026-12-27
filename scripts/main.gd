@@ -199,6 +199,16 @@ func flock_target(slot: int) -> Vector3:
 	var point := flock_points[slot >> 2] + offset * randf_range(0.65, 1.48)
 	return NavigationServer3D.map_get_closest_point(get_world_3d().navigation_map, point)
 
+func sector_target(cell: int) -> Vector3:
+	var centre := Vector3((cell % 4 - 1.5) * 9, 0, (floori(cell / 4.0) - 1.5) * 9)
+	var point := centre + Vector3(randf_range(-4, 4), 0, randf_range(-4, 4))
+	return NavigationServer3D.map_get_closest_point(get_world_3d().navigation_map, point)
+
+func open_ground() -> Vector3:
+	var p := NavigationServer3D.region_get_random_point($Region.get_rid(), 1, true)
+	p.y = 0.0
+	return p
+
 func spawn_point() -> Vector3:
 	var point := Vector3.ZERO
 	for attempt in 48:

@@ -177,6 +177,7 @@ tuck=torso.shape_key_add(name='Tuck')
 left=torso.shape_key_add(name='CheckLeft')
 right=torso.shape_key_add(name='CheckRight')
 low=torso.shape_key_add(name='Low')
+sight=torso.shape_key_add(name='LookAhead')
 pivot=Vector((0,.14,.14))
 for i,v in enumerate(torso.data.vertices):
     t=min(1,max(0,(v.co.z-.072)/.4))
@@ -189,6 +190,9 @@ for i,v in enumerate(torso.data.vertices):
     for key,sign in ((left,1),(right,-1)):
         turn=Matrix.Rotation(sign*.79*glance,3,'Z')
         key.data[i].co=neck+turn@(v.co-neck)+Vector((-sign*.046,0,-.012))*glance
+    # Counter the body pitch during flight without rotating the whole neck.
+    skull=Vector((0,.33,.50))
+    sight.data[i].co=skull+Matrix.Rotation(.58*glance,3,'X')@(v.co-skull)
     low.data[i].co=v.co+Vector((0,.081,-.135))*weight
     pivot_tuck=Vector((0,.19,.24))
     tuck.data[i].co=pivot_tuck+Matrix.Rotation(-1.19*weight,3,'X')@(v.co-pivot_tuck)
@@ -243,6 +247,30 @@ for i,v in enumerate(part.data.vertices):
     x,y,z=curve_wing(r,tau*j/22)
     p=shoulder+sweep@(Vector((x,z,-y))-shoulder)
     reach.data[i].co=Vector((p.x,-p.z,p.y-.055))-part.location
+# Flight surfaces share topology with the folded wings. The runtime pivots
+# the long axis out of the back and drives the outer wrist independently.
+for side,sgn in (('Left',-1),('Right',1)):
+    part=group.objects[side+'Wing']
+    opened=part.shape_key_add(name='Open')
+    bend=part.shape_key_add(name='Wrist')
+    for i,v in enumerate(part.data.vertices):
+        ring,j=divmod(i,22)
+        u=ring/36
+        t=tau*j/22
+        width=(.175+.18*sin(pi*u))*(1-u**4.7)+.008
+        center=-.108+.102*sin(pi*u)-.14*u**3
+        edge=sin(t)
+        span=1.24*u-.051*cos(t)**2*u**3
+        camber=.067*sin(pi*u)+.033*cos(t)**2
+        thick=.082*(1-u)**1.9+.008
+        opened.data[i].co=Vector((sgn*(center+width*edge),-span,camber-thick*cos(t)))
+        tip=max(0,(u-.42)/.58)**1.65
+        bend.data[i].co=v.co+Vector((-.09*sgn*tip,.095*tip,.36*tip))
+part=group.objects['Tail']
+fan=part.shape_key_add(name='Fan')
+for i,v in enumerate(part.data.vertices):
+    u=min(1,max(0,-v.co.y/.53))
+    fan.data[i].co=v.co+Vector((v.co.x*1.85*u,0,.075*u*u))
 save()
 start('Fold')
 loft('WingGrip',grasp,curve_wing,lambda i:'Bars' if i in (4,6) else 'Coverts' if i<8 else 'Primaries',n=18,steps=3)

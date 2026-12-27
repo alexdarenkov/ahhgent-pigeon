@@ -53,6 +53,8 @@ func host_test() -> void:
 		bot.state_time = 30.0
 	host.position = Vector3(0, 0.03, -4)
 	guest.position = Vector3(0, 0.03, 2)
+	var pilot = game.actors.get_node("Bot_19")
+	pilot.brain.takeoff(pilot, Vector3(8.4, 3.09, 5.8))
 	var dummy = game.actors.get_node("Bot_00")
 	dummy.position = Vector3(0, 0.03, -7)
 	check(await wait_for(func(): return guest.is_pecking), "Remote E")
@@ -68,6 +70,7 @@ func host_test() -> void:
 	await create_timer(1.8).timeout
 	check(absf(before.distance_to(guest.position) - 1.73) < 0.32, "Slowed despite movement input")
 	check(await wait_for(func(): return not host.dead and not guest.is_exposed), "Respawn and penalty clear")
+	check(pilot.brain.perched and pilot.is_on_floor() and absf(pilot.position.y - 3.09) < 0.04, "Kiosk landing on server")
 	check(not dummy.dead and dummy.collision_layer == 2 and dummy.state == dummy.State.IDLE, "Bot respawn and AI reset")
 	check(host.position.distance_to(Vector3(0,0,-4)) > 0.1, "New spawn")
 	check(await wait_for(func(): return guest.state == guest.State.ROLL), "Remote roll")
@@ -95,6 +98,8 @@ func client_test() -> void:
 	game.fire.rpc_id(1, 0.0, -0.16)
 	game.action.rpc_id(1, "peck")
 	check(await wait_for(func(): return guest.is_pecking), "Peck synchronized")
+	var pilot = game.actors.get_node("Bot_19")
+	check(await wait_for(func(): return pilot.state == pilot.State.FLIGHT and pilot.model.motion.spread > 0.8, 0.45), "Replicated wing deployment")
 	game.action.rpc_id(1, "weapon")
 	await create_timer(0.4).timeout
 	check(not guest.has_weapon and not host.dead, "No weapon while pecking, no unarmed shot")
@@ -121,6 +126,7 @@ func client_test() -> void:
 		await create_timer(0.18).timeout
 	check(not guest.dead and guest.is_exposed and guest.model.highlighted, "Red outline")
 	check(await wait_for(func(): return not guest.is_exposed and not host.dead), "Timers replicated")
+	check(pilot.state != pilot.State.FLIGHT and absf(pilot.position.y - 3.09) < 0.04 and pilot.model.motion.spread < 0.01, "Replicated kiosk landing")
 	check(await wait_for(func(): return not victim.dead and victim.model.visible and victim.collision_layer == 2), "Same bot respawned on client")
 	var old_z: float = guest.position.z
 	for i in 5:

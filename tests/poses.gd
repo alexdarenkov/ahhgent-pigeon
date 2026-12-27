@@ -70,6 +70,26 @@ func run() -> void:
 		for frame in 24:
 			v.animate(STEP, "IDLE", 0, false, false)
 		check(is_zero_approx(v.motion.landing) and v.get_node("Body").transform.is_finite(), "Recovery")
+	v.reset_pose()
+	v.animate(STEP, "FLIGHT", 4.1, false, false, 0, 0, 0, Vector3.ZERO, 1, 0, false, 0, -0.08)
+	check(v.motion.air.push > 0.85 and v.motion.spread < 0.1, "Anticipation before takeoff")
+	var max_beat := -2.0
+	var min_beat := 2.0
+	for frame in 240:
+		var t := frame * STEP
+		v.animate(STEP, "FLIGHT", 4.0 - t, false, false, 0, 0, 0, Vector3.FORWARD * 0.1, 1, 0.6, false, 0, t)
+		if frame in range(15, 45):
+			max_beat = maxf(v.motion.air.beat, max_beat)
+			min_beat = minf(v.motion.air.beat, min_beat)
+		if frame == 60:
+			check(wing.get_blend_shape_value(2) > 0.98 and v.motion.air.feet > 0.95, "Open primaries, feet tucked")
+		if frame == 155:
+			check(v.motion.air.power < 0.32, "Gliding between powered strokes")
+	check(max_beat - min_beat > 1.0, "Full beat amplitude")
+	check(v.motion.air.feet < 0.1 and v.motion.air.brake > 0.9, "Flare and extend feet")
+	for frame in 20:
+		v.animate(STEP, "PECK", 1.5 - frame * STEP, false, false)
+	check(is_zero_approx(wing.get_blend_shape_value(2)) and is_zero_approx(v.motion.air.lift) and v.motion.dip > 0.95, "Fold wings before pecking")
 	v.free()
 	print("FAILURES ", failures)
 	quit(int(failures > 0))

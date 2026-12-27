@@ -119,7 +119,11 @@ func run() -> void:
 	await create_timer(1.3).timeout
 	check(bird.is_on_floor() and absf(bird.position.y - 0.98)<0.04, "Roof landing")
 	# Route across the right bench, forcing a path around its edges.
-	bot.brain.approach = false
+	bot.brain.flight_wait = 30.0
+	bot.brain.plan = null
+	bot.brain.perched = false
+	bot.flight_time = 0.0
+	bot.velocity = Vector3.ZERO
 	bot.position = Vector3(5, 0.02, 1)
 	bot.agent.target_position = Vector3(5, 0, -5)
 	bot.state = bot.State.WALK

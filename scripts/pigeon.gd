@@ -416,8 +416,16 @@ func _process(delta: float) -> void:
 	var travel := pose_distance.rotated(Vector3.UP, -smooth_yaw)
 	var yaw_rate := pose_turn / maxf(pose_delta, 0.001)
 	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
+	var clearance := 9.0
+	if is_player and state == State.FLIGHT and travel.y <= 0.0:
+		var ray_start := smoothed + Vector3.UP * 0.08
+		var surface := get_world_3d().direct_space_state.intersect_ray(
+			PhysicsRayQueryParameters3D.create(ray_start, ray_start + Vector3.DOWN * 1.4, 1))
+		if surface:
+			clearance = maxf(0, smoothed.y - surface.position.y)
 	pose_height = model.animate(pose_delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready,
+		flight_time, clearance)
 	model.global_position = smoothed + REST + Vector3.UP * pose_height
 	pose_turn = 0.0
 	pose_delta = 0.0

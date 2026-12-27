@@ -176,8 +176,9 @@ func draw_pose(delta: float, armed: bool, id: int, pitch: float, yaw: float, int
 
 func animate(delta: float, clip: String, remaining: float, armed: bool, exposed: bool,
 		weapon_id := 0, pitch := -0.2, yaw_offset := 0.0, travel := Vector3.ZERO,
-		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0) -> float:
-	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready)
+		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0,
+		flight_stamp := -1.0, clearance := 9.0) -> float:
+	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready, flight_stamp, clearance)
 	var wind := draw_pose(delta, armed, weapon_id, pitch, yaw_offset, clip in ["ROLL", "PECK"])
 	set_outline(exposed)
 	if last_clip != clip:

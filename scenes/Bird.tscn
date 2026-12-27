@@ -17,6 +17,7 @@ blend_shapes/Tuck = 0.0
 blend_shapes/CheckLeft = 0.0
 blend_shapes/CheckRight = 0.0
 blend_shapes/Low = 0.0
+blend_shapes/LookAhead = 0.0
 
 [node name="LeftLeg" type="MeshInstance3D" parent="." unique_id=293746954]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.126576, -0.10356, -0.048052)
@@ -29,6 +30,8 @@ blend_shapes/Lift = 0.0
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.18752, 0.23632, -0.12306)
 mesh = ExtResource("3_rg2p2")
 blend_shapes/Fold = 0.0
+blend_shapes/Open = 0.0
+blend_shapes/Wrist = 0.0
 
 [node name="RightLeg" type="MeshInstance3D" parent="." unique_id=446221234]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.126576, -0.10356, 0.012892)
@@ -42,8 +45,11 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.18752, 0.23632, -0.12306)
 mesh = ExtResource("5_2wylt")
 blend_shapes/Fold = 0.0
 blend_shapes/Reach = 0.0
+blend_shapes/Open = 0.0
+blend_shapes/Wrist = 0.0
 
 [node name="Tail" type="MeshInstance3D" parent="." unique_id=1825091050]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.07426, 0.29886)
 mesh = ExtResource("6_sugx7")
 blend_shapes/Fold = 0.0
+blend_shapes/Fan = 0.0
