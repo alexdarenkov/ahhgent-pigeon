@@ -7,6 +7,7 @@ const GRAVITY := 20.0
 const EYE := Vector3(0, 1.57, 0)
 const REST := Vector3(0, 0.42, 0)
 const Arms := preload("res://scripts/sidearms.gd")
+const Cover := preload("res://scripts/cover.gd")
 const Bot := preload("res://scripts/bot.gd")
 
 var game
@@ -25,6 +26,9 @@ var state := State.IDLE
 var state_time := 0.0
 var posture_side := 1.0
 var cover_normal := Vector3.ZERO
+var cover_edge := false
+var entry_yaw := 0.0
+var entry_gap := 0.0
 var shoulder := 0.0
 var flight_time := 0.0
 
@@ -116,10 +120,26 @@ func process_action() -> void:
 			else:
 				cover_normal = wall_normal(-global_basis.z)
 				if not cover_normal.is_zero_approx():
+					entry_yaw = rotation.y
+					entry_gap = maxf(0.0, (probe.global_position - probe.get_collision_point()).dot(cover_normal) - Cover.DISTANCE)
+					change(State.COVER, Cover.DURATION)
 					var along := Vector3.UP.cross(cover_normal)
 					var view := Vector3.FORWARD.rotated(Vector3.UP, view_yaw)
 					var preference := input_direction() if absf(walk_input.x) > 0.1 else view
 					posture_side = -1.0 if along.dot(preference) < -0.05 else 1.0
+
+func can_peek() -> bool:
+	# Test the wall in front of the leading shoulder, not the wall behind us.
+	var side := Vector3.UP.cross(cover_normal) * posture_side
+	var start := probe.global_position + side * Cover.PEEK_REACH
+	var q := PhysicsRayQueryParameters3D.create(start, start - cover_normal * 0.88, 1)
+	var space := get_world_3d().direct_space_state
+	if not space.intersect_ray(q).is_empty():
+		return false
+	# A perpendicular wall at an inside corner must also block the lean.
+	q.from = probe.global_position
+	q.to = start
+	return space.intersect_ray(q).is_empty()
 
 func input_direction() -> Vector3:
 	return Vector3(walk_input.x, 0, walk_input.y).rotated(Vector3.UP, view_yaw)
@@ -142,11 +162,12 @@ func player_velocity(delta: float) -> Vector3:
 		if walk_input.y > 0.4 or wall_normal(-cover_normal).dot(cover_normal) < 0.95:
 			cover_normal = Vector3.ZERO
 		else:
-			# Slide the last few centimetres into contact, keeping the wall test live.
-			var gap := probe.global_position.distance_to(probe.get_collision_point()) - 0.37
-			if gap > 0.001:
-				move_and_collide(-cover_normal * minf(gap, delta * 4.8))
-			change(State.COVER)
+			var elapsed := Cover.DURATION - state_time
+			var gap := probe.global_position.distance_to(probe.get_collision_point()) - Cover.DISTANCE
+			var remaining := entry_gap * (1.0 - Cover.slide_fraction(elapsed))
+			if gap > remaining + 0.001:
+				move_and_collide(-cover_normal * (gap - remaining))
+			cover_edge = can_peek()
 			var tangent := Vector3.UP.cross(cover_normal)
 			if tangent.dot(Vector3.RIGHT.rotated(Vector3.UP, view_yaw)) < 0:
 				tangent = -tangent
@@ -186,6 +207,8 @@ func simulate(delta: float) -> void:
 	if dead:
 		return
 	var motion: Vector3 = player_velocity(delta) if is_player else brain.step(self, delta)
+	if state != State.COVER:
+		cover_edge = false
 	var offset := 0.55 if has_weapon else (0.42 if state == State.COVER else 0.0)
 	shoulder = move_toward(shoulder, offset, 3.5 * delta)
 	update_hitbox()
@@ -195,13 +218,20 @@ func simulate(delta: float) -> void:
 			if is_exposed:
 				motion = motion.limit_length(SPEED * 0.35)
 		shot = Vector2.INF
-	var facing := motion
-	if state == State.COVER and not has_weapon:
-		facing = Vector3.UP.cross(cover_normal) * posture_side + cover_normal * 0.055
-	elif has_weapon:
-		facing = Vector3.FORWARD.rotated(Vector3.UP, view_yaw)
-	if facing.length_squared() > 0.001:
-		rotation.y = lerp_angle(rotation.y, atan2(-facing.x, -facing.z), 1.0 - exp(-12.0 * delta))
+	if state == State.COVER:
+		var along := Vector3.UP.cross(cover_normal) * posture_side + cover_normal * 0.045
+		var tangent_yaw := atan2(-along.x, -along.z)
+		var guard := Cover.ready_weight(cover_normal, view_yaw) if has_weapon else 1.0
+		var goal := lerp_angle(view_yaw, tangent_yaw, guard)
+		var progress := Cover.turn_fraction(Cover.DURATION - state_time)
+		if progress < 1.0:
+			rotation.y = lerp_angle(entry_yaw, goal, progress)
+		else:
+			rotation.y = lerp_angle(rotation.y, goal, 1.0 - exp(-16.0 * delta))
+	else:
+		var facing := Vector3.FORWARD.rotated(Vector3.UP, view_yaw) if has_weapon else motion
+		if facing.length_squared() > 0.001:
+			rotation.y = lerp_angle(rotation.y, atan2(-facing.x, -facing.z), 1.0 - exp(-12.0 * delta))
 	velocity.x = motion.x
 	velocity.z = motion.z
 	if state != State.FLIGHT:
@@ -318,7 +348,8 @@ func _process(delta: float) -> void:
 	model.rotation.y = angle_difference(rotation.y, smooth_yaw)
 	var travel := (smoothed - last_location).rotated(Vector3.UP, -smooth_yaw)
 	var yaw_rate := angle_difference(last_yaw, smooth_yaw) / maxf(delta, 0.001)
+	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
 	var y: float = model.animate(delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate)
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
 	model.global_position = smoothed + REST + Vector3.UP * y
 	$Contact.global_position = smoothed + global_basis * Vector3(0, 0.008, 0.06)

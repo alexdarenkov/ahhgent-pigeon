@@ -8,6 +8,7 @@
 - [scripts/bot.gd](../scripts/bot.gd)
 - [scripts/visual.gd](../scripts/visual.gd)
 - [scripts/motion.gd](../scripts/motion.gd)
+- [scripts/cover.gd](../scripts/cover.gd)
 - [scripts/effects.gd](../scripts/effects.gd)
 - [scripts/sidearms.gd](../scripts/sidearms.gd)
 - [scripts/outline.gdshader](../scripts/outline.gdshader)
@@ -18,6 +19,7 @@
 - [art/convert.gd](../art/convert.gd)
 - [art/build.py](../art/build.py)
 - [tests/capacity.gd](../tests/capacity.gd)
+- [tests/cover.gd](../tests/cover.gd)
 - [tests/local.gd](../tests/local.gd)
 - [tests/network.gd](../tests/network.gd)
 - [tests/poses.gd](../tests/poses.gd)
@@ -324,6 +326,7 @@ const GRAVITY := 20.0
 const EYE := Vector3(0, 1.57, 0)
 const REST := Vector3(0, 0.42, 0)
 const Arms := preload("res://scripts/sidearms.gd")
+const Cover := preload("res://scripts/cover.gd")
 const Bot := preload("res://scripts/bot.gd")
 
 var game
@@ -342,6 +345,9 @@ var state := State.IDLE
 var state_time := 0.0
 var posture_side := 1.0
 var cover_normal := Vector3.ZERO
+var cover_edge := false
+var entry_yaw := 0.0
+var entry_gap := 0.0
 var shoulder := 0.0
 var flight_time := 0.0
 
@@ -433,10 +439,26 @@ func process_action() -> void:
 			else:
 				cover_normal = wall_normal(-global_basis.z)
 				if not cover_normal.is_zero_approx():
+					entry_yaw = rotation.y
+					entry_gap = maxf(0.0, (probe.global_position - probe.get_collision_point()).dot(cover_normal) - Cover.DISTANCE)
+					change(State.COVER, Cover.DURATION)
 					var along := Vector3.UP.cross(cover_normal)
 					var view := Vector3.FORWARD.rotated(Vector3.UP, view_yaw)
 					var preference := input_direction() if absf(walk_input.x) > 0.1 else view
 					posture_side = -1.0 if along.dot(preference) < -0.05 else 1.0
+
+func can_peek() -> bool:
+	# Test the wall in front of the leading shoulder, not the wall behind us.
+	var side := Vector3.UP.cross(cover_normal) * posture_side
+	var start := probe.global_position + side * Cover.PEEK_REACH
+	var q := PhysicsRayQueryParameters3D.create(start, start - cover_normal * 0.88, 1)
+	var space := get_world_3d().direct_space_state
+	if not space.intersect_ray(q).is_empty():
+		return false
+	# A perpendicular wall at an inside corner must also block the lean.
+	q.from = probe.global_position
+	q.to = start
+	return space.intersect_ray(q).is_empty()
 
 func input_direction() -> Vector3:
 	return Vector3(walk_input.x, 0, walk_input.y).rotated(Vector3.UP, view_yaw)
@@ -459,11 +481,12 @@ func player_velocity(delta: float) -> Vector3:
 		if walk_input.y > 0.4 or wall_normal(-cover_normal).dot(cover_normal) < 0.95:
 			cover_normal = Vector3.ZERO
 		else:
-			# Slide the last few centimetres into contact, keeping the wall test live.
-			var gap := probe.global_position.distance_to(probe.get_collision_point()) - 0.37
-			if gap > 0.001:
-				move_and_collide(-cover_normal * minf(gap, delta * 4.8))
-			change(State.COVER)
+			var elapsed := Cover.DURATION - state_time
+			var gap := probe.global_position.distance_to(probe.get_collision_point()) - Cover.DISTANCE
+			var remaining := entry_gap * (1.0 - Cover.slide_fraction(elapsed))
+			if gap > remaining + 0.001:
+				move_and_collide(-cover_normal * (gap - remaining))
+			cover_edge = can_peek()
 			var tangent := Vector3.UP.cross(cover_normal)
 			if tangent.dot(Vector3.RIGHT.rotated(Vector3.UP, view_yaw)) < 0:
 				tangent = -tangent
@@ -503,6 +526,8 @@ func simulate(delta: float) -> void:
 	if dead:
 		return
 	var motion: Vector3 = player_velocity(delta) if is_player else brain.step(self, delta)
+	if state != State.COVER:
+		cover_edge = false
 	var offset := 0.55 if has_weapon else (0.42 if state == State.COVER else 0.0)
 	shoulder = move_toward(shoulder, offset, 3.5 * delta)
 	update_hitbox()
@@ -512,13 +537,20 @@ func simulate(delta: float) -> void:
 			if is_exposed:
 				motion = motion.limit_length(SPEED * 0.35)
 		shot = Vector2.INF
-	var facing := motion
-	if state == State.COVER and not has_weapon:
-		facing = Vector3.UP.cross(cover_normal) * posture_side + cover_normal * 0.055
-	elif has_weapon:
-		facing = Vector3.FORWARD.rotated(Vector3.UP, view_yaw)
-	if facing.length_squared() > 0.001:
-		rotation.y = lerp_angle(rotation.y, atan2(-facing.x, -facing.z), 1.0 - exp(-12.0 * delta))
+	if state == State.COVER:
+		var along := Vector3.UP.cross(cover_normal) * posture_side + cover_normal * 0.045
+		var tangent_yaw := atan2(-along.x, -along.z)
+		var guard := Cover.ready_weight(cover_normal, view_yaw) if has_weapon else 1.0
+		var goal := lerp_angle(view_yaw, tangent_yaw, guard)
+		var progress := Cover.turn_fraction(Cover.DURATION - state_time)
+		if progress < 1.0:
+			rotation.y = lerp_angle(entry_yaw, goal, progress)
+		else:
+			rotation.y = lerp_angle(rotation.y, goal, 1.0 - exp(-16.0 * delta))
+	else:
+		var facing := Vector3.FORWARD.rotated(Vector3.UP, view_yaw) if has_weapon else motion
+		if facing.length_squared() > 0.001:
+			rotation.y = lerp_angle(rotation.y, atan2(-facing.x, -facing.z), 1.0 - exp(-12.0 * delta))
 	velocity.x = motion.x
 	velocity.z = motion.z
 	if state != State.FLIGHT:
@@ -635,8 +667,9 @@ func _process(delta: float) -> void:
 	model.rotation.y = angle_difference(rotation.y, smooth_yaw)
 	var travel := (smoothed - last_location).rotated(Vector3.UP, -smooth_yaw)
 	var yaw_rate := angle_difference(last_yaw, smooth_yaw) / maxf(delta, 0.001)
+	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
 	var y: float = model.animate(delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate)
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
 	model.global_position = smoothed + REST + Vector3.UP * y
 	$Contact.global_position = smoothed + global_basis * Vector3(0, 0.008, 0.06)
 ```
@@ -789,6 +822,7 @@ func equip(id: int, armed: bool) -> void:
 		$WeaponMount.visible = armed
 		$Grip.visible = armed and $Body.visible
 		$Body/RightWing.visible = not armed
+		$Body/LeftWing.visible = true
 
 func recoil(id: int) -> void:
 	# An early authoritative shot interrupts the flourish, never the input.
@@ -842,23 +876,47 @@ func draw_pose(delta: float, armed: bool, id: int, pitch: float, yaw: float, int
 	var raise_weight := smoothstep(0.215, 0.90, draw_time)
 	aim_weight = raise_weight * (1.0 - 0.78 * smoothstep(0, 0.07, switch_time))
 	var wind := sin(PI * smoothstep(0.0, 0.62, draw_time))
+	var guard: float = smoothstep(0.0, 1.0, motion.wall.guard) * (1.0 - kick)
 	if $WeaponMount.visible:
+		var left := guard > 0.5 and motion.cover_side < 0
+		if $Body/LeftWing.visible == left:
+			set_outline(false)
+			$Body/LeftWing.visible = not left
+			$Body/RightWing.visible = left
 		var low := 1.0 - aim_weight
 		var snap := sin(PI * smoothstep(0.61, 1.0, draw_time))
-		var swivel := Basis(Vector3.UP, yaw)
+		var swivel := Basis(Vector3.UP, lerp_angle(yaw, 0.0, guard))
 		var shoulder := Vector3(0.213, 0.185, -0.104)
 		var sweep := Basis(Vector3.UP, -1.16 * low) * Basis(Vector3.BACK, -0.29 * low)
 		var reach := Transform3D(swivel * sweep, swivel * (shoulder - sweep * shoulder))
 		reach.origin += swivel * Vector3(0, -0.055 * low + 0.028 * snap, kick * 0.026)
 		var elevation := Arms.elevation(pitch) * aim_weight + kick * 0.15 - 0.25 * low + 0.087 * snap
-		$WeaponMount.transform = reach * Arms.mount(elevation)
-		$Grip.transform = reach
+		# Raise the barrel beside the cheek, pivoting at the hand. The pistol
+		# itself stays right-handed geometrically when the grip is mirrored.
+		if guard > 0.0:
+			reach.origin += swivel * Vector3(-0.025, 0.134, 0.062) * guard
+			elevation = lerpf(elevation, 1.37, guard)
+		var mirror := Transform3D(Basis.FLIP_X, Vector3.ZERO)
+		var mount := reach * Arms.mount(elevation)
+		if motion.cover_side < 0 and guard > 0.0:
+			# Carry the weapon in front of the chest during a hand-off.
+			# Interpolate only right-handed transforms, never a negative scale.
+			var transfer := mount.interpolate_with(mirror * mount * mirror, guard)
+			transfer.origin.z -= 0.18 * sin(PI * guard)
+			var hold := mirror * mount * mirror if left else mount
+			var grip := mirror * reach if left else reach
+			$Grip.transform = transfer * hold.affine_inverse() * grip
+			$WeaponMount.transform = transfer
+		else:
+			$WeaponMount.transform = mount
+			$Grip.transform = reach
 		pistol.get_node("Slide").position.z = kick * 0.063
 	return wind
 
 func animate(delta: float, clip: String, remaining: float, armed: bool, exposed: bool,
 		weapon_id := 0, pitch := -0.2, yaw_offset := 0.0, travel := Vector3.ZERO,
-		side := 1.0, yaw_rate := 0.0) -> float:
+		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0) -> float:
+	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready)
 	var wind := draw_pose(delta, armed, weapon_id, pitch, yaw_offset, clip in ["ROLL", "PECK"])
 	set_outline(exposed)
 	if last_clip != clip:
@@ -869,17 +927,17 @@ func animate(delta: float, clip: String, remaining: float, armed: bool, exposed:
 			player.play(clip, 0.1)
 	if not $Body.visible:
 		return 0.0
-	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed)
 	var height: float = motion.pose(self, rest, aim_weight, kick, wind)
 	var wing: MeshInstance3D = $Body/RightWing
 	if wing.visible:
 		var base: Transform3D = rest[wing]
 		wing.position = base.origin
-		wing.set_blend_shape_value(1, reach_weight)
-		if reach_weight > 0.0:
+		var reaching := reach_weight if not $Grip.visible else 0.0
+		wing.set_blend_shape_value(1, reaching)
+		if reaching > 0.0:
 			# Reach is authored in model space, while the shoulder bobs with Body.
 			var target := Transform3D(Basis(Vector3.UP, yaw_offset), Vector3.ZERO) * base
-			wing.transform = wing.transform.interpolate_with($Body.transform.affine_inverse() * target, reach_weight)
+			wing.transform = wing.transform.interpolate_with($Body.transform.affine_inverse() * target, reaching)
 	return height
 ```
 
@@ -910,11 +968,11 @@ var compression := 0.0
 var curl := 0.0
 var shoulder := 1.0
 var rolling := false
-var wall_hit := 0.0
+var wall := preload("res://scripts/cover.gd").new()
 var previous := ""
 
 func advance(delta: float, clip: String, remaining: float, travel: Vector3,
-		side: float, yaw_rate: float, armed: bool) -> void:
+		side: float, yaw_rate: float, armed: bool, edge := false, ready := 0.0) -> void:
 	clock += delta
 	var ground := clip in ["WALK", "COVER", "AIMING"]
 	travel.y = 0.0
@@ -936,23 +994,21 @@ func advance(delta: float, clip: String, remaining: float, travel: Vector3,
 	dip = move_toward(dip, float(clip == "PECK"), delta * 11.0)
 	spread = move_toward(spread, float(clip == "FLIGHT"), delta * 7.0)
 	turn = lerpf(turn, clampf(yaw_rate * 0.09, -1, 1), 1.0 - exp(-14 * delta))
-	if clip == "COVER":
+	var at_wall := clip == "COVER"
+	if at_wall:
 		cover_side = side
-		if previous != "COVER":
-			wall_hit = 1.0
-	wall_hit = maxf(0, wall_hit - delta * 3.4)
-	cover = move_toward(cover, float(clip == "COVER"), delta * 5.8)
-	# The eyes lead a change of direction. When pressed to a wall the bird
-	# looks away from the wall, with brief checks along the escape route.
+	wall.advance(delta, at_wall, previous != "COVER", remaining, edge, ready, stride)
+	cover = move_toward(cover, float(at_wall), delta * (5.8 if at_wall else 7.0))
 	var glance := -turn * 0.63
-	if clip == "COVER":
-		var check := smoothstep(0.02, 0.78, sin(clock * 2.9))
-		glance = cover_side * (0.94 - check * 0.65)
+	if at_wall:
+		# Look along the wall first. Check the open square after the shoulder lands.
+		var scan := smoothstep(0.15, 0.29, wall.elapsed) * (0.94 - 0.67 * wall.check)
+		glance = cover_side * lerpf(scan, 0.06, wall.peek)
 	elif clip == "IDLE":
 		glance += 0.37 * sin(clock * 2.1) * smoothstep(0.1, 0.8, sin(clock * 1.45))
 	if armed:
-		glance *= 0.18
-	look = lerpf(look, glance, 1.0 - exp(-16 * delta))
+		glance *= lerpf(0.18, 0.85, wall.guard)
+	look = lerpf(look, glance, 1.0 - exp(-18 * delta))
 	rolling = clip == "ROLL"
 	if rolling:
 		var server_phase := clampf(1.0 - remaining / ROLL_DURATION, 0.0, 1.0)
@@ -969,7 +1025,7 @@ func advance(delta: float, clip: String, remaining: float, travel: Vector3,
 		landing = maxf(0, landing - delta * 3.8)
 		roll = 0.0
 	curl = smoothstep(0.02, 0.27, roll) * (1.0 - smoothstep(0.74, 1.0, roll))
-	compression = 0.093 * landing * landing + 0.053 * sin(wall_hit * PI)
+	compression = 0.093 * landing * landing + 0.049 * wall.contact + 0.023 * wall.plant - 0.017 * wall.settle
 	previous = clip
 
 func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) -> float:
@@ -978,23 +1034,29 @@ func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) 
 	var tail: MeshInstance3D = body.get_node("Tail")
 	var brace := smoothstep(0, 1, cover)
 	var weight := stride * (1.0 - curl) * (1.0 - dip)
+	# A short pivot step replaces the walk cycle during the approach.
+	if previous == "COVER":
+		weight *= smoothstep(0.14, 0.26, wall.elapsed)
+	var flank := cover_side * brace
+	var peek := wall.peek * brace
 	var swing := sin(phase * TAU) * weight
 	var lift := absf(swing)
-	var lean := -turn * 0.105 * (1.0 - brace) - cover_side * brace * 0.095
-	var crouch := brace * 0.084 + draw * 0.028 + compression + wind * 0.035
+	var lean := -turn * 0.105 * (1.0 - brace) + flank * (0.105 + 0.087 * wall.contact - 0.19 * peek)
+	var crouch := brace * 0.059 + draw * 0.028 + peek * 0.028 + compression + wind * 0.035
 	var bounce := lift * 0.034 - crouch + 0.006 * sin(clock * 3.6) * (1.0 - weight)
 	var gait := fposmod(phase * 2.0, 1.0)
 	var nod := (1.0 - smoothstep(0.1, 0.8, gait) + smoothstep(0.8, 1.0, gait)) * weight
 	head.set_blend_shape_value(0, dip * (0.94 + 0.06 * cos(clock * 17)))
-	head.set_blend_shape_value(1, nod * (1.0 - 0.6 * draw) + 0.28 * brace)
+	head.set_blend_shape_value(1, nod * (1.0 - 0.6 * draw) + 0.14 * brace + 0.65 * peek)
 	head.set_blend_shape_value(2, curl)
 	head.set_blend_shape_value(3, maxf(0, -look) * (1.0 - curl - dip))
 	head.set_blend_shape_value(4, maxf(0, look) * (1.0 - curl - dip))
-	head.set_blend_shape_value(5, (0.61 * brace + 0.18 * draw + 0.3 * wind) * (1.0 - curl))
+	head.set_blend_shape_value(5, (0.35 * brace + 0.34 * wall.contact + 0.27 * peek + 0.18 * draw + 0.3 * wind) * (1.0 - curl))
 	rig.rotation.x = -PI/4 * dip
-	var pitch := -0.076 * weight - 0.09 * brace + 0.046 * kick - landing * 0.14
+	var pitch := -0.076 * weight + 0.035 * brace - 0.17 * peek - 0.13 * wall.plant + 0.046 * kick - landing * 0.14
 	var sway := (swing * 0.059 + lean + 0.1 * wind) * (1.0 - curl)
 	var twist := swing * 0.046 + wind * 0.19 - draw * 0.087
+	twist += flank * (0.08 + 0.12 * wall.contact - 0.095 * peek) - cover_side * 0.26 * wall.plant
 	var torso := Basis.from_euler(Vector3(pitch, twist, sway))
 	var tuck := 0.0
 	if rolling:
@@ -1011,9 +1073,11 @@ func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) 
 	# The roll rotates the tucked mesh, leaving the physics and camera upright.
 	body.basis = torso.scaled_local(Vector3(1, 1.0 - 0.09 * curl, 1.0 - 0.13 * curl))
 	body.position = Vector3(0.033 * swing + 0.092 * shoulder * curl, 0, kick * 0.029)
-	tail.set_blend_shape_value(0, curl)
+	body.position.x += flank * (-0.032 + 0.085 * peek) + 0.044 * cover_side * wall.plant
+	body.position.z += 0.045 * wall.plant - 0.105 * peek
+	tail.set_blend_shape_value(0, maxf(curl, brace * (0.19 + 0.24 * wall.contact)))
 	tail.rotation = Vector3(-0.10 * weight - 0.17 * brace - 0.23 * spread - 0.15 * crouch,
-		-swing * 0.105 - turn * 0.12, -sway * 0.52)
+		-swing * 0.105 - turn * 0.12 + flank * 0.13, -sway * 0.52)
 	for side in [-1, 1]:
 		var leg: MeshInstance3D = body.get_node("LeftLeg" if side < 0 else "RightLeg")
 		var wing: MeshInstance3D = body.get_node("LeftWing" if side < 0 else "RightWing")
@@ -1033,9 +1097,11 @@ func foot(leg: MeshInstance3D, base: Transform3D, side: float, weight: float,
 	var ground := (1.0 - curl) * (1.0 - spread)
 	var ankle := base.origin + Vector3.DOWN * 0.305
 	var fix := body.transform.affine_inverse() * (ankle + Vector3.DOWN * bounce) - ankle
-	var lateral := (step.x + side * 0.032 * cover + fix.x) * ground
-	var fore := (step.z + fix.z + side * 0.04 * cover) * ground
-	var vertical := (0.105 * arc + fix.y + (0.17 + 0.09 * (1.0 - smoothstep(0.2, 0.4, roll))) * curl) * ground
+	var lead := side == cover_side
+	var pivot := wall.plant if lead else wall.contact
+	var lateral := (step.x + side * 0.031 * cover + fix.x) * ground
+	var fore := (step.z + fix.z + -side * cover_side * 0.066 * cover) * ground
+	var vertical := (0.105 * arc + 0.072 * pivot + fix.y + (0.17 + 0.09 * (1.0 - smoothstep(0.2, 0.4, roll))) * curl) * ground
 	leg.set_blend_shape_value(0, clampf(-fore / 0.24, -1.0, 1.0))
 	leg.set_blend_shape_value(1, clampf(lateral / 0.24, -1.0, 1.0))
 	leg.set_blend_shape_value(2, clampf(vertical / 0.18, -0.5, 1.0))
@@ -1049,11 +1115,69 @@ func wing_pose(wing: MeshInstance3D, side: float, swing: float, wind: float,
 	if not wing.visible:
 		return
 	var opening := 0.21 * wind if side > 0 else 0.09 * draw + 0.14 * wind
-	var feather := swing * 0.075 - 0.14 * brace + 0.069 * landing
+	var outer := 1.0 if side == cover_side else 0.0
+	opening += outer * (0.42 * wall.plant + 0.12 * wall.settle) - (1.0 - outer) * 0.06 * brace
+	var feather := swing * 0.075 - 0.12 * brace + 0.069 * landing + 0.23 * wall.plant * outer
 	var yaw := side * (spread * 1.47 + opening + swing * side * 0.025)
 	var tilt := side * (spread * (0.28 + 0.8 * sin(clock * 22)) + 0.024 * sin(clock * 3.6) - curl * 0.12)
-	wing.set_blend_shape_value(0, curl)
+	wing.set_blend_shape_value(0, maxf(curl, brace * (0.26 - 0.12 * outer + 0.17 * wall.contact)))
 	wing.basis = Basis(Vector3.BACK, tilt) * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, feather)
+```
+
+## [scripts/cover.gd](../scripts/cover.gd)
+
+```gdscript
+extends RefCounted
+
+# Shared timing for server movement and the local pose. Only the initial
+# approach and turn affect the CharacterBody, all follow-through is visual.
+const DURATION := 0.56
+const CONTACT := 0.16
+const DISTANCE := 0.37
+const PEEK_REACH := 0.58
+
+var elapsed := 0.0
+var contact := 0.0
+var plant := 0.0
+var settle := 0.0
+var peek := 0.0
+var guard := 0.0
+var check := 0.0
+
+static func slide_fraction(seconds: float) -> float:
+	return smoothstep(0.0, CONTACT, seconds)
+
+static func turn_fraction(seconds: float) -> float:
+	return smoothstep(0.0, CONTACT + 0.035, seconds)
+
+static func ready_weight(normal: Vector3, yaw: float) -> float:
+	var into_wall := -Vector3.FORWARD.rotated(Vector3.UP, yaw).dot(normal)
+	return smoothstep(0.04, 0.48, into_wall)
+
+func advance(dt: float, active: bool, entering: bool, remaining: float,
+		edge: bool, ready: float, moving: float) -> void:
+	if active:
+		# Don't replay the approach when joining during a held pose.
+		var sample := clampf(DURATION - remaining, 0.0, DURATION)
+		if entering:
+			elapsed = sample
+		else:
+			elapsed = maxf(sample, elapsed + dt)
+			if remaining > 0.0:
+				elapsed = minf(elapsed, sample + 0.05)
+		plant = sin(PI * smoothstep(0.0, CONTACT, elapsed))
+		contact = sin(PI * smoothstep(0.09, 0.35, elapsed))
+		settle = sin(PI * smoothstep(0.23, DURATION, elapsed))
+		var scan := fposmod(maxf(0.0, elapsed - 0.32), 3.4)
+		check = smoothstep(0.0, 0.16, scan) * (1.0 - smoothstep(0.76, 1.02, scan))
+	else:
+		plant = move_toward(plant, 0.0, dt * 9.0)
+		contact = move_toward(contact, 0.0, dt * 8.0)
+		settle = move_toward(settle, 0.0, dt * 7.0)
+		check = 0.0
+	var lean := smoothstep(0.24, 0.54, elapsed) * (1.0 - 0.75 * moving)
+	peek = move_toward(peek, lean if active and edge else 0.0, dt * 5.0)
+	guard = move_toward(guard, ready if active else 0.0, dt * 7.5)
 ```
 
 ## [scripts/effects.gd](../scripts/effects.gd)
@@ -2250,6 +2374,74 @@ func run() -> void:
 	game.leave()
 	await process_frame
 	quit(0 if ok else 1)
+```
+
+## [tests/cover.gd](../tests/cover.gd)
+
+```gdscript
+extends SceneTree
+
+const STEP := 1.0 / 60.0
+var game
+var bird
+var failures := 0
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func check(ok: bool, description: String) -> void:
+	print("PASS " if ok else "FAIL ", description)
+	if not ok:
+		failures += 1
+
+func tick(count: int) -> void:
+	for i in count:
+		bird.simulate(STEP)
+		bird._process(STEP)
+
+func run() -> void:
+	game = load("res://scenes/Main.tscn").instantiate()
+	root.add_child(game)
+	game.set_process(false)
+	game.set_physics_process(false)
+	game.active = true
+	await physics_frame
+	await physics_frame
+	for side in [-1.0, 1.0]:
+		# Use the actual south kiosk, with no simulated mouse or network latency.
+		bird = game.make_bird([2, 1, Vector3(8.4, 0.002, 7.61), 0.0])
+		game.actors.add_child(bird)
+		bird.set_physics_process(false)
+		bird.set_process(false)
+		tick(5)
+		bird.view_yaw = -side * 0.12
+		bird.act("cover")
+		tick(5)
+		check(bird.state == bird.State.COVER and bird.posture_side == side, "Shoulder selection")
+		check(bird.position.z > 7.2 and bird.position.z < 7.6 and bird.model.motion.wall.plant > 0.8, "Plant before contact")
+		tick(9)
+		check(absf(bird.position.z - 7.17) < 0.005 and bird.model.motion.wall.contact > 0.85, "Contact at wall")
+		tick(23)
+		check(-bird.basis.z.x * side > 0.98 and not bird.cover_edge, "Side-on hold at solid wall")
+		bird.act("weapon")
+		tick(26)
+		var mount: Node3D = bird.model.get_node("WeaponMount")
+		check(mount.visible and -mount.global_basis.z.y > 0.94 and mount.global_position.z > 7.17, "High guard outside wall")
+		bird.position.x = 8.4 + 1.24 * side
+		tick(25)
+		check(bird.cover_edge and bird.model.motion.wall.peek > 0.95, "Lean past the kiosk edge")
+		bird.view_yaw = -side * 2.1
+		tick(30)
+		var view := Vector3.FORWARD.rotated(Vector3.UP, bird.view_yaw)
+		check(-mount.global_basis.z.dot(view) > 0.99, "Return to camera aim")
+		bird.act("cover")
+		tick(16)
+		check(bird.state == bird.State.AIMING and not bird.cover_edge and bird.model.motion.cover == 0, "Release into aim")
+		bird.free()
+	game.active = false
+	game.free()
+	print("FAILURES ", failures)
+	quit(int(failures > 0))
 ```
 
 ## [tests/local.gd](../tests/local.gd)

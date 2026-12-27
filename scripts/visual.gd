@@ -75,6 +75,7 @@ func equip(id: int, armed: bool) -> void:
 		$WeaponMount.visible = armed
 		$Grip.visible = armed and $Body.visible
 		$Body/RightWing.visible = not armed
+		$Body/LeftWing.visible = true
 
 func recoil(id: int) -> void:
 	# An early authoritative shot interrupts the flourish, never the input.
@@ -128,23 +129,47 @@ func draw_pose(delta: float, armed: bool, id: int, pitch: float, yaw: float, int
 	var raise_weight := smoothstep(0.215, 0.90, draw_time)
 	aim_weight = raise_weight * (1.0 - 0.78 * smoothstep(0, 0.07, switch_time))
 	var wind := sin(PI * smoothstep(0.0, 0.62, draw_time))
+	var guard: float = smoothstep(0.0, 1.0, motion.wall.guard) * (1.0 - kick)
 	if $WeaponMount.visible:
+		var left := guard > 0.5 and motion.cover_side < 0
+		if $Body/LeftWing.visible == left:
+			set_outline(false)
+			$Body/LeftWing.visible = not left
+			$Body/RightWing.visible = left
 		var low := 1.0 - aim_weight
 		var snap := sin(PI * smoothstep(0.61, 1.0, draw_time))
-		var swivel := Basis(Vector3.UP, yaw)
+		var swivel := Basis(Vector3.UP, lerp_angle(yaw, 0.0, guard))
 		var shoulder := Vector3(0.213, 0.185, -0.104)
 		var sweep := Basis(Vector3.UP, -1.16 * low) * Basis(Vector3.BACK, -0.29 * low)
 		var reach := Transform3D(swivel * sweep, swivel * (shoulder - sweep * shoulder))
 		reach.origin += swivel * Vector3(0, -0.055 * low + 0.028 * snap, kick * 0.026)
 		var elevation := Arms.elevation(pitch) * aim_weight + kick * 0.15 - 0.25 * low + 0.087 * snap
-		$WeaponMount.transform = reach * Arms.mount(elevation)
-		$Grip.transform = reach
+		# Raise the barrel beside the cheek, pivoting at the hand. The pistol
+		# itself stays right-handed geometrically when the grip is mirrored.
+		if guard > 0.0:
+			reach.origin += swivel * Vector3(-0.025, 0.134, 0.062) * guard
+			elevation = lerpf(elevation, 1.37, guard)
+		var mirror := Transform3D(Basis.FLIP_X, Vector3.ZERO)
+		var mount := reach * Arms.mount(elevation)
+		if motion.cover_side < 0 and guard > 0.0:
+			# Carry the weapon in front of the chest during a hand-off.
+			# Interpolate only right-handed transforms, never a negative scale.
+			var transfer := mount.interpolate_with(mirror * mount * mirror, guard)
+			transfer.origin.z -= 0.18 * sin(PI * guard)
+			var hold := mirror * mount * mirror if left else mount
+			var grip := mirror * reach if left else reach
+			$Grip.transform = transfer * hold.affine_inverse() * grip
+			$WeaponMount.transform = transfer
+		else:
+			$WeaponMount.transform = mount
+			$Grip.transform = reach
 		pistol.get_node("Slide").position.z = kick * 0.063
 	return wind
 
 func animate(delta: float, clip: String, remaining: float, armed: bool, exposed: bool,
 		weapon_id := 0, pitch := -0.2, yaw_offset := 0.0, travel := Vector3.ZERO,
-		side := 1.0, yaw_rate := 0.0) -> float:
+		side := 1.0, yaw_rate := 0.0, edge := false, ready := 0.0) -> float:
+	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed, edge, ready)
 	var wind := draw_pose(delta, armed, weapon_id, pitch, yaw_offset, clip in ["ROLL", "PECK"])
 	set_outline(exposed)
 	if last_clip != clip:
@@ -155,15 +180,15 @@ func animate(delta: float, clip: String, remaining: float, armed: bool, exposed:
 			player.play(clip, 0.1)
 	if not $Body.visible:
 		return 0.0
-	motion.advance(delta, clip, remaining, travel, side, yaw_rate, armed)
 	var height: float = motion.pose(self, rest, aim_weight, kick, wind)
 	var wing: MeshInstance3D = $Body/RightWing
 	if wing.visible:
 		var base: Transform3D = rest[wing]
 		wing.position = base.origin
-		wing.set_blend_shape_value(1, reach_weight)
-		if reach_weight > 0.0:
+		var reaching := reach_weight if not $Grip.visible else 0.0
+		wing.set_blend_shape_value(1, reaching)
+		if reaching > 0.0:
 			# Reach is authored in model space, while the shoulder bobs with Body.
 			var target := Transform3D(Basis(Vector3.UP, yaw_offset), Vector3.ZERO) * base
-			wing.transform = wing.transform.interpolate_with($Body.transform.affine_inverse() * target, reach_weight)
+			wing.transform = wing.transform.interpolate_with($Body.transform.affine_inverse() * target, reaching)
 	return height

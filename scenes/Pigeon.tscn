@@ -70,6 +70,10 @@ properties/16/path = NodePath(".:posture_side")
 properties/16/spawn = true
 properties/16/replication_mode = 1
 
+properties/17/path = NodePath(".:cover_edge")
+properties/17/spawn = true
+properties/17/replication_mode = 1
+
 [node name="Pigeon" type="CharacterBody3D"]
 script = ExtResource("1")
 collision_layer = 2
