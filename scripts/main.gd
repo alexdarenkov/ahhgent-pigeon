@@ -17,6 +17,10 @@ var local_bird
 var connect_timeout := 0.0
 var flock_points: Array[Vector3] = []
 var flock_clock := 0.0
+var quality := 1
+var hud_delay := 0.0
+const QUALITY_NAMES := ["Быстро", "Баланс", "Высоко"]
+const SETTINGS := "user://graphics.cfg"
 
 func _ready() -> void:
 	# Clients only communicate with peer 1. No client-to-client relay.
@@ -28,6 +32,45 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(failed)
 	multiplayer.server_disconnected.connect(failed)
 	ui.setup(self)
+	var prefs := ConfigFile.new()
+	prefs.load(SETTINGS)
+	var default_quality := 0 if OS.get_name() == "Linux" else 2
+	set_quality(int(prefs.get_value("video", "quality", default_quality)))
+
+func cycle_quality() -> void:
+	set_quality((quality + 1) % QUALITY_NAMES.size())
+	var prefs := ConfigFile.new()
+	prefs.set_value("video", "quality", quality)
+	prefs.save(SETTINGS)
+
+func set_quality(level: int) -> void:
+	quality = clampi(level, 0, 2)
+	ui.graphics_text(QUALITY_NAMES[quality])
+	if DisplayServer.get_name() == "headless":
+		return
+	var high := quality == 2
+	var fast := quality == 0
+	var forward := RenderingServer.get_current_rendering_method() == "forward_plus"
+	var env: Environment = $Environment.environment
+	env.ssao_enabled = not fast and forward
+	env.ssil_enabled = high and forward
+	env.volumetric_fog_enabled = high and forward
+	env.fog_density = 0.0012 if high and forward else 0.004
+	env.glow_enabled = not fast
+	var view := get_viewport()
+	view.msaa_3d = Viewport.MSAA_2X if high else Viewport.MSAA_DISABLED
+	view.scaling_3d_scale = 0.75 if fast else 1.0
+	view.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	var sun: DirectionalLight3D = $Sun
+	sun.light_angular_distance = 0.6 if high else 0.0
+	sun.shadow_blur = 1.35 if high else 1.0
+	sun.directional_shadow_mode = [DirectionalLight3D.SHADOW_ORTHOGONAL,
+		DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS][quality]
+	sun.directional_shadow_max_distance = [25.0, 43.0, 62.0][quality]
+	RenderingServer.directional_shadow_atlas_set_size(4096 if high else 2048, false)
+	RenderingServer.directional_soft_shadow_filter_set_quality([1, 2, 4][quality])
+	for leaves in get_tree().get_nodes_in_group("leaf_detail"):
+		leaves.multimesh.visible_instance_count = ceili(leaves.multimesh.instance_count * 0.32) if fast else -1
 
 func _process(delta: float) -> void:
 	if connecting:
@@ -37,7 +80,10 @@ func _process(delta: float) -> void:
 	if not active:
 		$Lobby/Star.rotation.y = deg_to_rad(125) + sin(Time.get_ticks_msec() * 0.0014) * 0.09
 	elif is_instance_valid(local_bird):
-		ui.update_hud(local_bird, actors)
+		hud_delay -= delta
+		if hud_delay <= 0.0:
+			ui.update_hud(local_bird, actors, 0.08 - hud_delay)
+			hud_delay = 0.08
 
 func start(host: bool, ip: String, port: int) -> void:
 	if host:
@@ -102,6 +148,9 @@ func leave(reason := "") -> void:
 	ui.reset(reason)
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
+		cycle_quality()
+		return
 	if event.is_action_pressed("ui_cancel"):
 		if ui.help.visible:
 			ui.help.hide()

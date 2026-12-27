@@ -1,26 +1,33 @@
 extends RefCounted
 
-# One pair of seamless textures per material, shared between all instances.
-static func stone(color: Color, roughness: float, scale: float, grit: float) -> StandardMaterial3D:
+# Share the identical noise maps across paving, walls, roofs and benches.
+static var normal: NoiseTexture2D
+static var diffuse: NoiseTexture2D
+
+static func make_textures() -> void:
 	var noise := FastNoiseLite.new()
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.frequency = 0.055
 	noise.fractal_octaves = 5
 	noise.fractal_gain = 0.63
-	var normal := NoiseTexture2D.new()
+	normal = NoiseTexture2D.new()
 	normal.width = 256
 	normal.height = 256
 	normal.noise = noise
 	normal.seamless = true
 	normal.as_normal_map = true
 	normal.bump_strength = 2.5
-	var diffuse := NoiseTexture2D.new()
+	diffuse = NoiseTexture2D.new()
 	diffuse.noise = noise
 	diffuse.width = 256
 	diffuse.height = 256
 	diffuse.seamless = true
 	diffuse.color_ramp = Gradient.new()
 	diffuse.color_ramp.colors = PackedColorArray([Color(0.48,0.46,0.44), Color.WHITE])
+
+static func stone(color: Color, roughness: float, scale: float, grit: float) -> StandardMaterial3D:
+	if not normal:
+		make_textures()
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mat.albedo_texture = diffuse

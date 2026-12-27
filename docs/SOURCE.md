@@ -9,6 +9,7 @@
 - [scripts/visual.gd](../scripts/visual.gd)
 - [scripts/motion.gd](../scripts/motion.gd)
 - [scripts/cover.gd](../scripts/cover.gd)
+- [scripts/knockout.gd](../scripts/knockout.gd)
 - [scripts/effects.gd](../scripts/effects.gd)
 - [scripts/sidearms.gd](../scripts/sidearms.gd)
 - [scripts/outline.gdshader](../scripts/outline.gdshader)
@@ -18,8 +19,10 @@
 - [world/bake.gd](../world/bake.gd)
 - [art/convert.gd](../art/convert.gd)
 - [art/build.py](../art/build.py)
+- [tests/benchmark.gd](../tests/benchmark.gd)
 - [tests/capacity.gd](../tests/capacity.gd)
 - [tests/cover.gd](../tests/cover.gd)
+- [tests/knockout.gd](../tests/knockout.gd)
 - [tests/local.gd](../tests/local.gd)
 - [tests/network.gd](../tests/network.gd)
 - [tests/poses.gd](../tests/poses.gd)
@@ -47,6 +50,10 @@ var local_bird
 var connect_timeout := 0.0
 var flock_points: Array[Vector3] = []
 var flock_clock := 0.0
+var quality := 1
+var hud_delay := 0.0
+const QUALITY_NAMES := ["Быстро", "Баланс", "Высоко"]
+const SETTINGS := "user://graphics.cfg"
 
 func _ready() -> void:
 	# Clients only communicate with peer 1. No client-to-client relay.
@@ -58,6 +65,45 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(failed)
 	multiplayer.server_disconnected.connect(failed)
 	ui.setup(self)
+	var prefs := ConfigFile.new()
+	prefs.load(SETTINGS)
+	var default_quality := 0 if OS.get_name() == "Linux" else 2
+	set_quality(int(prefs.get_value("video", "quality", default_quality)))
+
+func cycle_quality() -> void:
+	set_quality((quality + 1) % QUALITY_NAMES.size())
+	var prefs := ConfigFile.new()
+	prefs.set_value("video", "quality", quality)
+	prefs.save(SETTINGS)
+
+func set_quality(level: int) -> void:
+	quality = clampi(level, 0, 2)
+	ui.graphics_text(QUALITY_NAMES[quality])
+	if DisplayServer.get_name() == "headless":
+		return
+	var high := quality == 2
+	var fast := quality == 0
+	var forward := RenderingServer.get_current_rendering_method() == "forward_plus"
+	var env: Environment = $Environment.environment
+	env.ssao_enabled = not fast and forward
+	env.ssil_enabled = high and forward
+	env.volumetric_fog_enabled = high and forward
+	env.fog_density = 0.0012 if high and forward else 0.004
+	env.glow_enabled = not fast
+	var view := get_viewport()
+	view.msaa_3d = Viewport.MSAA_2X if high else Viewport.MSAA_DISABLED
+	view.scaling_3d_scale = 0.75 if fast else 1.0
+	view.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	var sun: DirectionalLight3D = $Sun
+	sun.light_angular_distance = 0.6 if high else 0.0
+	sun.shadow_blur = 1.35 if high else 1.0
+	sun.directional_shadow_mode = [DirectionalLight3D.SHADOW_ORTHOGONAL,
+		DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS][quality]
+	sun.directional_shadow_max_distance = [25.0, 43.0, 62.0][quality]
+	RenderingServer.directional_shadow_atlas_set_size(4096 if high else 2048, false)
+	RenderingServer.directional_soft_shadow_filter_set_quality([1, 2, 4][quality])
+	for leaves in get_tree().get_nodes_in_group("leaf_detail"):
+		leaves.multimesh.visible_instance_count = ceili(leaves.multimesh.instance_count * 0.32) if fast else -1
 
 func _process(delta: float) -> void:
 	if connecting:
@@ -67,7 +113,10 @@ func _process(delta: float) -> void:
 	if not active:
 		$Lobby/Star.rotation.y = deg_to_rad(125) + sin(Time.get_ticks_msec() * 0.0014) * 0.09
 	elif is_instance_valid(local_bird):
-		ui.update_hud(local_bird, actors)
+		hud_delay -= delta
+		if hud_delay <= 0.0:
+			ui.update_hud(local_bird, actors, 0.08 - hud_delay)
+			hud_delay = 0.08
 
 func start(host: bool, ip: String, port: int) -> void:
 	if host:
@@ -132,6 +181,9 @@ func leave(reason := "") -> void:
 	ui.reset(reason)
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
+		cycle_quality()
+		return
 	if event.is_action_pressed("ui_cancel"):
 		if ui.help.visible:
 			ui.help.hide()
@@ -327,6 +379,7 @@ const EYE := Vector3(0, 1.57, 0)
 const REST := Vector3(0, 0.42, 0)
 const Arms := preload("res://scripts/sidearms.gd")
 const Cover := preload("res://scripts/cover.gd")
+const Knockout := preload("res://scripts/knockout.gd")
 const Bot := preload("res://scripts/bot.gd")
 
 var game
@@ -362,6 +415,12 @@ var smoothed := Vector3.ZERO
 var smooth_yaw := 0.0
 var brain
 var pending := ""
+var was_dead := false
+var stunt_age := 0.0
+var pose_delta := 0.0
+var pose_distance := Vector3.ZERO
+var pose_turn := 0.0
+var pose_height := 0.0
 
 @onready var agent: NavigationAgent3D = $Agent
 @onready var model := $Model
@@ -517,14 +576,14 @@ func simulate(delta: float) -> void:
 	cooldown = maxf(0, cooldown - delta)
 	state_time = maxf(0, state_time - delta)
 	status_time = maxf(0, status_time - delta)
+	if dead:
+		if status_time > 0.00001:
+			Knockout.step(self, delta)
+		else:
+			respawn()
+		return
 	if status_time < 0.00001:
 		is_exposed = false
-		if dead and is_player:
-			position = game.spawn_point()
-			dead = false
-			apply_life()
-	if dead:
-		return
 	var motion: Vector3 = player_velocity(delta) if is_player else brain.step(self, delta)
 	if state != State.COVER:
 		cover_edge = false
@@ -560,29 +619,65 @@ func simulate(delta: float) -> void:
 	position.z = clampf(position.z, -19.2, 19.2)
 
 func update_hitbox() -> void:
-	var height := 0.72 if state == State.ROLL else 1.22
+	var height := 0.72 if dead or state == State.ROLL else 1.22
 	if not is_equal_approx($Hitbox.shape.height, height):
 		$Hitbox.shape.height = height
 		$Hitbox.position.y = height * 0.5
 
 func apply_life() -> void:
-	if dead:
+	if dead or was_dead:
 		model.reset_pose()
-	model.visible = not dead
-	$Contact.visible = not dead
+	was_dead = dead
+	stunt_age = 0.0
+	pose_delta = 0.0
+	pose_distance = Vector3.ZERO
+	pose_turn = 0.0
+	pose_height = 0.0
+	model.visible = true
+	$Contact.visible = true
 	collision_layer = 0 if dead else 2
+	update_hitbox()
+	if not dead:
+		smoothed = position
+		smooth_yaw = rotation.y
+		model.position = REST
+		model.rotation = Vector3.ZERO
 
-func die() -> void:
+func die(direction: Vector3) -> void:
+	if dead or not multiplayer.is_server():
+		return
 	dead = true
 	is_exposed = false
 	has_weapon = false
 	cover_normal = Vector3.ZERO
+	cover_edge = false
+	shoulder = 0.0
+	flight_time = 0.0
+	hold_flight = false
+	posture_side = -1.0 if direction.dot(basis.x) < 0.0 else 1.0
 	change(State.IDLE)
-	status_time = 3.0
-	velocity = Vector3.ZERO
+	status_time = Knockout.RESPAWN
 	shot = Vector2.INF
 	pending = ""
 	walk_input = Vector2.ZERO
+	apply_life()
+	Knockout.launch(self, direction)
+
+func respawn() -> void:
+	position = game.spawn_point()
+	velocity = Vector3.ZERO
+	dead = false
+	status_time = 0.0
+	input_lifetime = 0.0
+	hold_flight = false
+	walk_input = Vector2.ZERO
+	change(State.IDLE)
+	if is_player:
+		rotation.y = view_yaw
+	else:
+		rotation.y = randf_range(-PI, PI)
+		agent.target_position = position
+		brain = Bot.new(self)
 	apply_life()
 
 func camera_center(at: Vector3, right: Vector3) -> Vector3:
@@ -633,13 +728,11 @@ func shoot(angles: Vector2) -> void:
 		target = null
 	var result := 0
 	if target is CharacterBody3D and target != self and not target.dead:
+		target.die(-aim.z)
 		if target.is_player:
-			target.die()
 			score += 1
 			result = 1
 		else:
-			target.die()
-			target.queue_free()
 			is_exposed = true
 			is_pecking = false
 			status_time = 3.0
@@ -652,10 +745,8 @@ func shoot(angles: Vector2) -> void:
 func _process(delta: float) -> void:
 	if not game.active:
 		return
-	if model.visible == dead:
+	if was_dead != dead:
 		apply_life()
-	if dead:
-		return
 	if not multiplayer.is_server():
 		update_hitbox()
 	var snap := multiplayer.is_server() or smoothed.distance_squared_to(position) > 2.25
@@ -665,13 +756,43 @@ func _process(delta: float) -> void:
 	smoothed = smoothed.lerp(position, t)
 	smooth_yaw = lerp_angle(smooth_yaw, rotation.y, t)
 	model.rotation.y = angle_difference(rotation.y, smooth_yaw)
-	var travel := (smoothed - last_location).rotated(Vector3.UP, -smooth_yaw)
-	var yaw_rate := angle_difference(last_yaw, smooth_yaw) / maxf(delta, 0.001)
-	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
-	var y: float = model.animate(delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
-	model.global_position = smoothed + REST + Vector3.UP * y
 	$Contact.global_position = smoothed + global_basis * Vector3(0, 0.008, 0.06)
+	if dead:
+		# Smooth the 30 Hz countdown between snapshots without rewinding.
+		var stamp := Knockout.RESPAWN - status_time
+		stunt_age = maxf(stunt_age, clampf(stunt_age + delta, stamp, stamp + 0.05))
+		model.visible = stunt_age < Knockout.HIDE_AT
+		$Contact.visible = model.visible
+		if model.visible:
+			Knockout.pose(model, stunt_age, posture_side)
+			model.global_position = smoothed + REST * model.scale.y
+		return
+	# Keep all positions at display rate. Only throttle distant, ordinary
+	# poses. The same rules apply to an undercover player and to an NPC.
+	pose_distance += smoothed - last_location
+	pose_turn += angle_difference(last_yaw, smooth_yaw)
+	pose_delta += delta
+	if game.local_bird != self and state in [State.IDLE, State.WALK, State.PECK] and not has_weapon and not is_exposed and model.last_clip == CLIPS[state] and model.draw_time == 0.0:
+		var cam := get_viewport().get_camera_3d()
+		if cam:
+			var dist_sq := cam.global_position.distance_squared_to(smoothed)
+			var interval := 0.0
+			if cam.is_position_behind(smoothed) and dist_sq > 4.0:
+				interval = 0.08
+			elif dist_sq > 196.0 or (game.quality == 0 and dist_sq > 81.0):
+				interval = 1.0 / 30.0
+			if pose_delta < interval:
+				model.global_position = smoothed + REST + Vector3.UP * pose_height
+				return
+	var travel := pose_distance.rotated(Vector3.UP, -smooth_yaw)
+	var yaw_rate := pose_turn / maxf(pose_delta, 0.001)
+	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
+	pose_height = model.animate(pose_delta, CLIPS[state], state_time, has_weapon, is_exposed,
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
+	model.global_position = smoothed + REST + Vector3.UP * pose_height
+	pose_turn = 0.0
+	pose_delta = 0.0
+	pose_distance = Vector3.ZERO
 ```
 
 ## [scripts/bot.gd](../scripts/bot.gd)
@@ -756,6 +877,7 @@ var playback: AnimationNodeStateMachinePlayback
 var last_clip := ""
 var motion := preload("res://scripts/motion.gd").new()
 var rest := {}
+@onready var skin_rest: Transform3D = $Skin.transform
 var aim_weight := 0.0
 var switch_time := 0.0
 var draw_time := 0.0
@@ -836,6 +958,13 @@ func recoil(id: int) -> void:
 	recoil_tween.tween_property(self, "kick", 0.0, 0.17)
 
 func reset_pose() -> void:
+	set_outline(false)
+	scale = Vector3.ONE
+	for part in rest:
+		part.transform = rest[part]
+		for index in part.get_blend_shape_count():
+			part.set_blend_shape_value(index, 0.0)
+	$Skin.transform = skin_rest
 	if recoil_tween:
 		recoil_tween.kill()
 	equip(current_weapon, false)
@@ -1180,6 +1309,83 @@ func advance(dt: float, active: bool, entering: bool, remaining: float,
 	guard = move_toward(guard, ready if active else 0.0, dt * 7.5)
 ```
 
+## [scripts/knockout.gd](../scripts/knockout.gd)
+
+```gdscript
+extends RefCounted
+
+const RESPAWN := 3.0
+const GRAVITY := 18.0
+const LAUNCH := 9.5
+const FORWARD_SPEED := 7.3
+const REST_TIME := 1.72
+const FADE_AT := 2.18
+const HIDE_AT := 2.60
+
+# Only the server moves the capsule. Collision mask 1 keeps scenery solid
+# even though the victim is no longer on the weapon's target layer.
+static func launch(bird: CharacterBody3D, direction: Vector3) -> void:
+	var away := direction.slide(Vector3.UP).normalized()
+	if away.is_zero_approx():
+		away = bird.basis.z
+	bird.rotation.y = atan2(away.x, away.z)
+	bird.velocity = away * FORWARD_SPEED + Vector3.UP * LAUNCH
+
+static func step(bird: CharacterBody3D, dt: float) -> void:
+	if bird.velocity.is_zero_approx():
+		return
+	bird.velocity.y -= GRAVITY * dt
+	var hit := bird.move_and_collide(bird.velocity * dt)
+	if hit:
+		var normal := hit.get_normal()
+		var speed := -bird.velocity.dot(normal)
+		if normal.y > 0.6 and speed < 3.8:
+			bird.velocity = Vector3.ZERO
+		else:
+			var tangent := bird.velocity.slide(normal)
+			bird.velocity = tangent * 0.57 + normal * maxf(0.0, speed) * 0.34
+	# The perimeter wall is lower than the top of the flight arc.
+	for axis in [Vector3.AXIS_X, Vector3.AXIS_Z]:
+		if absf(bird.position[axis]) > 19.2:
+			bird.position[axis] = signf(bird.position[axis]) * 19.2
+			bird.velocity[axis] *= -0.45
+
+# Reconstruct the stunt from the synchronized countdown. No per-bone RPCs.
+static func pose(rig: Node3D, age: float, side: float) -> void:
+	var airborne := 1.0 - smoothstep(0.87, REST_TIME, age)
+	var flare := sin(PI * smoothstep(0.0, 0.46, age))
+	var tuck := smoothstep(0.11, 0.37, age) * airborne
+	var spin := clampf(age / 1.12, 0.0, 1.0)
+	var pitch := TAU * 2.0 * (1.0 - pow(1.0 - spin, 1.38))
+	var bank := side * (TAU * smoothstep(0.12, 1.05, age) + PI * 0.5 * smoothstep(0.98, 1.55, age))
+	var wobble := sin(22.0 * (age - 1.04)) * 0.34 * smoothstep(1.02, 1.14, age) * airborne
+	var size := 1.0 - smoothstep(FADE_AT, HIDE_AT, age)
+	rig.scale = Vector3.ONE * maxf(size, 0.001)
+	rig.rotation.x = 0
+	var body: Node3D = rig.get_node("Body")
+	if not body.visible:
+		body = rig.get_node("Skin")
+	body.basis = Basis(Vector3.BACK, bank + wobble) * Basis(Vector3.RIGHT, pitch + wobble)
+	if body.name == &"Skin":
+		body.position = body.basis * Vector3.DOWN * 0.42
+		return
+	body.position = Vector3.ZERO
+	var head: MeshInstance3D = body.get_node("Head")
+	head.set_blend_shape_value(2, 0.78 * tuck)
+	head.set_blend_shape_value(5, 0.34 * (1.0 - airborne))
+	var tail: MeshInstance3D = body.get_node("Tail")
+	tail.set_blend_shape_value(0, 0.9 * tuck)
+	tail.rotation.x = -0.22 * flare
+	for sign_side in [-1, 1]:
+		var wing: MeshInstance3D = body.get_node("LeftWing" if sign_side < 0 else "RightWing")
+		var leg: MeshInstance3D = body.get_node("LeftLeg" if sign_side < 0 else "RightLeg")
+		var upper := 1.0 if sign_side == side else 0.0
+		var spread := 1.48 * flare + 0.38 * tuck + upper * 0.43 * (1.0 - airborne)
+		wing.basis = Basis(Vector3.UP, sign_side * spread) * Basis(Vector3.RIGHT, -0.22 * flare)
+		wing.set_blend_shape_value(0, tuck)
+		leg.rotation.x = -0.63 * tuck + 0.37 * sin(21 * age + sign_side) * airborne
+```
+
 ## [scripts/effects.gd](../scripts/effects.gd)
 
 ```gdscript
@@ -1215,7 +1421,7 @@ static func shot(world: Node3D, origin: Vector3, end: Vector3, result: int, supp
 		direction = Vector3.FORWARD
 	burst(fx, Vector3.ZERO, direction, false)
 	eject(fx, direction, suppressed)
-	if result == 1:
+	if result != 0:
 		burst(fx, end - origin, Vector3.UP, true)
 
 static func burst(parent: Node3D, offset: Vector3, direction: Vector3, feathers: bool) -> void:
@@ -1407,17 +1613,32 @@ func flush(index: int, mesh: PrimitiveMesh) -> void:
 	mat.vertex_color_is_srgb = true
 
 	mesh.material = mat
-	var batch := MultiMesh.new()
-	batch.transform_format = MultiMesh.TRANSFORM_3D
-	batch.use_colors = true
-	batch.mesh = mesh
-	batch.instance_count = batches[index].size()
-	for i in batch.instance_count:
-		batch.set_instance_transform(i, batches[index][i][0])
-		batch.set_instance_color(i, batches[index][i][1])
-	var group := MultiMeshInstance3D.new()
-	group.multimesh = batch
-	add_child(group)
+	# A world-sized MultiMesh renders all four blocks even when the camera
+	# only sees one. Give each neighbourhood its own culling bounds.
+	var cells := {}
+	for item in batches[index]:
+		var p: Vector3 = item[0].origin
+		var key := Vector2i(floori(p.x / 12.0), floori(p.z / 12.0))
+		if not cells.has(key):
+			cells[key] = []
+		cells[key].append(item)
+	for items in cells.values():
+		var batch := MultiMesh.new()
+		batch.transform_format = MultiMesh.TRANSFORM_3D
+		batch.use_colors = true
+		batch.mesh = mesh
+		batch.instance_count = items.size()
+		for i in batch.instance_count:
+			batch.set_instance_transform(i, items[i][0])
+			batch.set_instance_color(i, items[i][1])
+		var group := MultiMeshInstance3D.new()
+		group.multimesh = batch
+		# The ground and tree crowns already cast the broad shadows.
+		if index in [3, 5, 6]:
+			group.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if index == 5:
+			group.add_to_group("leaf_detail")
+		add_child(group)
 
 func paving() -> void:
 	# Dark asphalt strip outside the staggered granite courses.
@@ -1561,27 +1782,34 @@ func kiosks() -> void:
 ```gdscript
 extends RefCounted
 
-# One pair of seamless textures per material, shared between all instances.
-static func stone(color: Color, roughness: float, scale: float, grit: float) -> StandardMaterial3D:
+# Share the identical noise maps across paving, walls, roofs and benches.
+static var normal: NoiseTexture2D
+static var diffuse: NoiseTexture2D
+
+static func make_textures() -> void:
 	var noise := FastNoiseLite.new()
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.frequency = 0.055
 	noise.fractal_octaves = 5
 	noise.fractal_gain = 0.63
-	var normal := NoiseTexture2D.new()
+	normal = NoiseTexture2D.new()
 	normal.width = 256
 	normal.height = 256
 	normal.noise = noise
 	normal.seamless = true
 	normal.as_normal_map = true
 	normal.bump_strength = 2.5
-	var diffuse := NoiseTexture2D.new()
+	diffuse = NoiseTexture2D.new()
 	diffuse.noise = noise
 	diffuse.width = 256
 	diffuse.height = 256
 	diffuse.seamless = true
 	diffuse.color_ramp = Gradient.new()
 	diffuse.color_ramp.colors = PackedColorArray([Color(0.48,0.46,0.44), Color.WHITE])
+
+static func stone(color: Color, roughness: float, scale: float, grit: float) -> StandardMaterial3D:
+	if not normal:
+		make_textures()
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mat.albedo_texture = diffuse
@@ -1629,6 +1857,9 @@ const PAPER := Color("fff7e7")
 const LIGHT := Color("b9c9dd")
 const RED := Color("ff796a")
 var game
+var graphics_buttons: Array[Button] = []
+var quality_notice: Label
+var notice_left := 0.0
 var menu: Control
 var hud: Control
 var pause_panel: Control
@@ -1739,6 +1970,19 @@ func field(txt: String, x: int, width: int) -> LineEdit:
 	menu.add_child(f)
 	return f
 
+func quality_button(parent: Control, rect: Rect2) -> void:
+	var b := button(parent, "", rect)
+	b.add_theme_font_size_override("font_size", 17)
+	b.pressed.connect(game.cycle_quality)
+	graphics_buttons.append(b)
+
+func graphics_text(mode: String) -> void:
+	for b in graphics_buttons:
+		b.text = "Графика   ·   " + mode + "   F3"
+	quality_notice.text = "Графика   ·   " + mode
+	notice_left = 1.6 if game.active and not game.paused_input else 0.0
+	quality_notice.visible = notice_left > 0
+
 func build_menu() -> void:
 	menu.draw.connect(draw_menu)
 	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ", 106, 72, 15, GOLD)
@@ -1765,6 +2009,7 @@ func build_menu() -> void:
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var guide := button(menu, "Как играть", Rect2(44, 620, 145, 48))
 	guide.flat = true
+	quality_button(menu, Rect2(202,622,240,44))
 	guide.add_theme_font_size_override("font_size", 17)
 	guide.add_theme_color_override("font_color", LIGHT)
 	guide.add_theme_color_override("font_hover_color", GOLD)
@@ -1805,18 +2050,20 @@ func build_hud() -> void:
 	sidearm = label(panel(hud, Rect2(1006,24,250,46), Color("131b30e6")), "", 0, 12, 17, GOLD, 250)
 	status = label(hud, "", 320, 56, 25, GOLD, 640)
 	result = label(hud, "", 400, 394, 23, GOLD, 480)
-	for item in [result, status]:
+	quality_notice = label(hud, "", 320, 95, 19, GOLD, 640)
+	for item in [result, status, quality_notice]:
 		item.add_theme_color_override("font_outline_color", INK)
 		item.add_theme_constant_override("outline_size", 7)
 
 func build_pause() -> void:
 	panel(pause_panel,Rect2(-12,-12,1304,744), Color("0b152896"))
-	var p := panel(pause_panel,Rect2(418,189,444,342),INK)
+	var p := panel(pause_panel,Rect2(418,158,444,404),INK)
 	label(p,"Меню",0,35,32,PAPER,444)
 	label(p,"Матч продолжается",0,84,17,LIGHT,444)
 	button(p,"Продолжить",Rect2(42,137,360,52),true).pressed.connect(game.set_pause.bind(false))
 	button(p,"Как играть",Rect2(42,201,360,46)).pressed.connect(func(): help.show())
-	button(p,"Выйти в лобби",Rect2(42,259,360,46)).pressed.connect(game.leave)
+	quality_button(p, Rect2(42,260,360,46))
+	button(p,"Выйти в лобби",Rect2(42,319,360,46)).pressed.connect(game.leave)
 
 func build_help() -> void:
 	panel(help,Rect2(-12,-12,1304,744),Color("091125b4"))
@@ -1868,8 +2115,9 @@ func enter() -> void:
 func feedback(hit: int) -> void:
 	result.text = "АГЕНТ  +1" if hit == 1 else ("ЭТО БОТ!" if hit == -1 else "ПРОМАХ")
 	feedback_time = 0.8
+	result.show()
 
-func update_hud(bird: Node, actors: Node) -> void:
+func update_hud(bird: Node, actors: Node, elapsed: float) -> void:
 	var scores := []
 	for other in actors.get_children():
 		if other.is_player:
@@ -1893,7 +2141,9 @@ func update_hud(bird: Node, actors: Node) -> void:
 		hint.text = "ЛКМ   Выстрел        ПКМ   Спрятать        C   Перекат        Q   Укрытие        Space   Полёт        Esc   Меню"
 	else:
 		hint.text = "WASD   Ходьба      E   Клевать      C   Перекат      Q   Укрытие      Space   Полёт      ПКМ   Оружие      Esc   Меню"
-	feedback_time -= get_process_delta_time()
+	feedback_time -= elapsed
+	notice_left -= elapsed
+	quality_notice.visible = notice_left > 0
 	result.visible = feedback_time > 0.0
 ```
 
@@ -2349,6 +2599,62 @@ for col in bpy.data.collections:
 bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'FieldKit.blend'),compress=True)
 ```
 
+## [tests/benchmark.gd](../tests/benchmark.gd)
+
+```gdscript
+# Run without VSync. One repeatable pan around the square, ignoring shader warm-up.
+extends SceneTree
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func run() -> void:
+	seed(183072)
+	var game = load("res://scenes/Main.tscn").instantiate()
+	root.add_child(game)
+	await physics_frame
+	await physics_frame
+	await game.start(true, "", 18790)
+	var host = game.local_bird
+	host.position = Vector3(0, 0.01, 0)
+	var controls = host.get_node("Controls")
+	controls.set_physics_process(false)
+	controls.set_process_input(false)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	for i in 20:
+		var bot = game.actors.get_node("Bot_%02d" % i)
+		bot.position = Vector3(0, 0.03, -[5.3, 9.1, 14.8][i % 3]).rotated(Vector3.UP, TAU * i / 20.0)
+		bot.state_time = 120.0
+		bot.brain.turn_in = 120.0
+	if game.has_method("set_quality") and not OS.get_cmdline_user_args().is_empty():
+		game.set_quality(int(OS.get_cmdline_user_args()[0]))
+	var times := PackedFloat64Array()
+	var triangles := 0
+	var draws := 0
+	var frames := 360
+	var last := 0
+	for i in range(-120, frames):
+		controls.yaw = i * TAU / frames
+		host.follow_camera()
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		if i >= 0:
+			times.append((now - last) / 1000.0)
+			triangles += int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+			draws += int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+		last = now
+	var ms := 0.0
+	for t in times:
+		ms += t / frames
+	times.sort()
+	print("BENCH %s %s scale=%.2f fps=%.1f mean_ms=%.2f p95_ms=%.2f primitives=%d draws=%d" % [
+		RenderingServer.get_current_rendering_method(), root.size, root.scaling_3d_scale,
+		1000.0 / ms, ms, times[int(frames * 0.95)], triangles / frames, draws / frames])
+	game.leave()
+	await process_frame
+	quit()
+```
+
 ## [tests/capacity.gd](../tests/capacity.gd)
 
 ```gdscript
@@ -2438,6 +2744,81 @@ func run() -> void:
 		tick(16)
 		check(bird.state == bird.State.AIMING and not bird.cover_edge and bird.model.motion.cover == 0, "Release into aim")
 		bird.free()
+	game.active = false
+	game.free()
+	print("FAILURES ", failures)
+	quit(int(failures > 0))
+```
+
+## [tests/knockout.gd](../tests/knockout.gd)
+
+```gdscript
+extends SceneTree
+
+const DT := 1.0 / 60.0
+var failures := 0
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func check(ok: bool, label: String) -> void:
+	print("PASS " if ok else "FAIL ", label)
+	if not ok:
+		failures += 1
+
+func tick(bird, count: int) -> void:
+	for i in count:
+		bird.simulate(DT)
+		bird._process(DT)
+
+func run() -> void:
+	seed(774)
+	var game = load("res://scenes/Main.tscn").instantiate()
+	root.add_child(game)
+	await physics_frame
+	await physics_frame
+	game.set_process(false)
+	game.set_physics_process(false)
+	game.active = true
+	game.update_flocks()
+	var bot = game.make_bird([0, 3, Vector3(-4.5, 0.03, 3.8), 0.0])
+	game.actors.add_child(bot)
+	bot.set_physics_process(false)
+	bot.set_process(false)
+	var identity: int = bot.get_instance_id()
+	for pass_index in 2:
+		bot.brain.perched = true
+		bot.brain.approach = true
+		bot.position = Vector3(-4.5, 0.03, 3.8)
+		bot.die(Vector3.RIGHT)
+		check(bot.dead and bot.collision_layer == 0 and not bot.can_act(), "No target or input while down")
+		tick(bot, 30)
+		check(bot.position.y > 2 and bot.position.x > -1.2 and bot.model.visible, "Airborne in shot direction")
+		var remaining: float = bot.status_time
+		bot.die(Vector3.LEFT)
+		check(bot.status_time == remaining and bot.velocity.x > 0, "No second launch")
+		tick(bot, 40)
+		check(bot.velocity.y > 0, "Rebound")
+		tick(bot, 41)
+		check(bot.velocity.is_zero_approx() and bot.model.visible and bot.position.y < 0.1, "Grounded recovery pose")
+		tick(bot, 68)
+		check(not bot.model.visible and bot.dead, "Hidden before respawn")
+		tick(bot, 1)
+		check(not bot.dead and bot.get_instance_id() == identity and bot.model.visible, "Respawn after exactly 180 ticks")
+		check(bot.collision_layer == 2 and bot.get_node("Hitbox").shape.height > 1.2, "Targetable again")
+		check(bot.model.scale.is_equal_approx(Vector3.ONE) and not bot.brain.perched and not bot.brain.approach, "Clean pose and navigation reset")
+		check(bot.state == bot.State.IDLE and bot.position.y < 0.1 and bot.velocity == Vector3.ZERO, "Fresh ground spawn")
+		bot.state_time = 0.001
+		tick(bot, 2)
+		check(bot.state == bot.State.WALK, "Bot resumes navigation")
+	bot.position = Vector3(8.4, 0.03, 7.4)
+	bot.die(Vector3.FORWARD)
+	tick(bot, 7)
+	check(bot.velocity.z > 0 and bot.position.z > 7.1, "Solid kiosk deflects flight")
+	bot.position = Vector3(19.1, 2, 0)
+	bot.velocity = Vector3.RIGHT * 5.0
+	tick(bot, 3)
+	check(bot.position.x <= 19.2 and bot.velocity.x < 0, "Stays within bounds")
 	game.active = false
 	game.free()
 	print("FAILURES ", failures)
@@ -2659,12 +3040,14 @@ func host_test() -> void:
 	check(guest.score == 1, "Server score")
 	check(guest.weapon_id == 0 and guest.model.pistol.name == "Glock18", "Host sees remote Glock")
 	check(await wait_for(func(): return guest.is_exposed), "NPC penalty")
-	check(game.actors.get_child_count() == 21, "NPC despawn")
+	check(game.actors.get_child_count() == 22 and dummy.dead and dummy.collision_layer == 0, "NPC knocked out without despawn")
+	check(guest.score == 1, "No extra frag for a bot")
 	check(guest.weapon_id == 1 and guest.model.pistol.name == "USP", "Host sees remote USP")
 	var before: Vector3 = guest.position
 	await create_timer(1.8).timeout
 	check(absf(before.distance_to(guest.position) - 1.73) < 0.32, "Slowed despite movement input")
 	check(await wait_for(func(): return not host.dead and not guest.is_exposed), "Respawn and penalty clear")
+	check(not dummy.dead and dummy.collision_layer == 2 and dummy.state == dummy.State.IDLE, "Bot respawn and AI reset")
 	check(host.position.distance_to(Vector3(0,0,-4)) > 0.1, "New spawn")
 	check(await wait_for(func(): return guest.state == guest.State.ROLL), "Remote roll")
 	check(guest.posture_side == -1.0, "Remote roll on left shoulder")
@@ -2674,8 +3057,8 @@ func host_test() -> void:
 	check(await wait_for(func(): return guest.state == guest.State.COVER), "Remote wall cover")
 	check(await wait_for(func(): return guest.state == guest.State.FLIGHT), "Remote launch from cover")
 	game.action.rpc_id(1, "usp")
-	check(await wait_for(func(): return game.actors.get_child_count() == 20, 6), "Disconnect cleanup")
-	check(await wait_for(func(): return game.actors.get_child_count() == 21), "Reconnect")
+	check(await wait_for(func(): return game.actors.get_child_count() == 21, 6), "Disconnect cleanup")
+	check(await wait_for(func(): return game.actors.get_child_count() == 22), "Reconnect")
 	await create_timer(0.6).timeout
 
 func client_test() -> void:
@@ -2703,17 +3086,21 @@ func client_test() -> void:
 	await create_timer(0.35).timeout
 	game.fire.rpc_id(1, atan(0.55 / 6), -atan(0.97 / 6))
 	check(await wait_for(func(): return host.dead and guest.score == 1), "Death and +1 synchronized")
+	check(await wait_for(func(): return host.dead and host.position.y > 1.4 and host.model.visible), "Remote agent tumbles")
 	game.action.rpc_id(1, "usp")
 	check(await wait_for(func(): return guest.weapon_id == 1 and guest.model.current_weapon == 1), "USP selected on both peers")
 	await create_timer(0.65).timeout
 	game.fire.rpc_id(1, atan(0.55 / 9), -atan(0.97 / 9))
-	check(await wait_for(func(): return guest.is_exposed and game.actors.get_child_count() == 21), "Penalty synchronized")
+	var victim = game.actors.get_node("Bot_00")
+	check(await wait_for(func(): return guest.is_exposed and victim.dead), "Penalty synchronized")
+	check(await wait_for(func(): return victim.position.y > 1.2 and victim.model.visible and victim.collision_layer == 0), "Remote bot tumbles")
 	guest.get_node("Controls").set_physics_process(false)
 	for i in 13:
 		game.move_input.rpc_id(1, Vector2(0,-3), 0.0)
 		await create_timer(0.18).timeout
 	check(not guest.dead and guest.is_exposed and guest.model.highlighted, "Red outline")
 	check(await wait_for(func(): return not guest.is_exposed and not host.dead), "Timers replicated")
+	check(await wait_for(func(): return not victim.dead and victim.model.visible and victim.collision_layer == 2), "Same bot respawned on client")
 	var old_z: float = guest.position.z
 	for i in 5:
 		game.move_input.rpc_id(1, Vector2(0,-3), 0.0)
@@ -2738,7 +3125,7 @@ func client_test() -> void:
 	game.leave()
 	await create_timer(0.6).timeout
 	game.ui.join.pressed.emit()
-	check(await wait_for(func(): return game.actors.get_child_count() == 21), "Late join sees 19 NPC and 2 players")
+	check(await wait_for(func(): return game.actors.get_child_count() == 22), "Late join sees 20 NPC and 2 players")
 	check(await wait_for(func(): return game.actors.get_node("Player_1").model.current_weapon == 1), "Late join sees drawn USP")
 ```
 

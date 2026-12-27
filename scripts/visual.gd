@@ -9,6 +9,7 @@ var playback: AnimationNodeStateMachinePlayback
 var last_clip := ""
 var motion := preload("res://scripts/motion.gd").new()
 var rest := {}
+@onready var skin_rest: Transform3D = $Skin.transform
 var aim_weight := 0.0
 var switch_time := 0.0
 var draw_time := 0.0
@@ -89,6 +90,13 @@ func recoil(id: int) -> void:
 	recoil_tween.tween_property(self, "kick", 0.0, 0.17)
 
 func reset_pose() -> void:
+	set_outline(false)
+	scale = Vector3.ONE
+	for part in rest:
+		part.transform = rest[part]
+		for index in part.get_blend_shape_count():
+			part.set_blend_shape_value(index, 0.0)
+	$Skin.transform = skin_rest
 	if recoil_tween:
 		recoil_tween.kill()
 	equip(current_weapon, false)

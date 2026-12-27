@@ -61,12 +61,14 @@ func host_test() -> void:
 	check(guest.score == 1, "Server score")
 	check(guest.weapon_id == 0 and guest.model.pistol.name == "Glock18", "Host sees remote Glock")
 	check(await wait_for(func(): return guest.is_exposed), "NPC penalty")
-	check(game.actors.get_child_count() == 21, "NPC despawn")
+	check(game.actors.get_child_count() == 22 and dummy.dead and dummy.collision_layer == 0, "NPC knocked out without despawn")
+	check(guest.score == 1, "No extra frag for a bot")
 	check(guest.weapon_id == 1 and guest.model.pistol.name == "USP", "Host sees remote USP")
 	var before: Vector3 = guest.position
 	await create_timer(1.8).timeout
 	check(absf(before.distance_to(guest.position) - 1.73) < 0.32, "Slowed despite movement input")
 	check(await wait_for(func(): return not host.dead and not guest.is_exposed), "Respawn and penalty clear")
+	check(not dummy.dead and dummy.collision_layer == 2 and dummy.state == dummy.State.IDLE, "Bot respawn and AI reset")
 	check(host.position.distance_to(Vector3(0,0,-4)) > 0.1, "New spawn")
 	check(await wait_for(func(): return guest.state == guest.State.ROLL), "Remote roll")
 	check(guest.posture_side == -1.0, "Remote roll on left shoulder")
@@ -76,8 +78,8 @@ func host_test() -> void:
 	check(await wait_for(func(): return guest.state == guest.State.COVER), "Remote wall cover")
 	check(await wait_for(func(): return guest.state == guest.State.FLIGHT), "Remote launch from cover")
 	game.action.rpc_id(1, "usp")
-	check(await wait_for(func(): return game.actors.get_child_count() == 20, 6), "Disconnect cleanup")
-	check(await wait_for(func(): return game.actors.get_child_count() == 21), "Reconnect")
+	check(await wait_for(func(): return game.actors.get_child_count() == 21, 6), "Disconnect cleanup")
+	check(await wait_for(func(): return game.actors.get_child_count() == 22), "Reconnect")
 	await create_timer(0.6).timeout
 
 func client_test() -> void:
@@ -105,17 +107,21 @@ func client_test() -> void:
 	await create_timer(0.35).timeout
 	game.fire.rpc_id(1, atan(0.55 / 6), -atan(0.97 / 6))
 	check(await wait_for(func(): return host.dead and guest.score == 1), "Death and +1 synchronized")
+	check(await wait_for(func(): return host.dead and host.position.y > 1.4 and host.model.visible), "Remote agent tumbles")
 	game.action.rpc_id(1, "usp")
 	check(await wait_for(func(): return guest.weapon_id == 1 and guest.model.current_weapon == 1), "USP selected on both peers")
 	await create_timer(0.65).timeout
 	game.fire.rpc_id(1, atan(0.55 / 9), -atan(0.97 / 9))
-	check(await wait_for(func(): return guest.is_exposed and game.actors.get_child_count() == 21), "Penalty synchronized")
+	var victim = game.actors.get_node("Bot_00")
+	check(await wait_for(func(): return guest.is_exposed and victim.dead), "Penalty synchronized")
+	check(await wait_for(func(): return victim.position.y > 1.2 and victim.model.visible and victim.collision_layer == 0), "Remote bot tumbles")
 	guest.get_node("Controls").set_physics_process(false)
 	for i in 13:
 		game.move_input.rpc_id(1, Vector2(0,-3), 0.0)
 		await create_timer(0.18).timeout
 	check(not guest.dead and guest.is_exposed and guest.model.highlighted, "Red outline")
 	check(await wait_for(func(): return not guest.is_exposed and not host.dead), "Timers replicated")
+	check(await wait_for(func(): return not victim.dead and victim.model.visible and victim.collision_layer == 2), "Same bot respawned on client")
 	var old_z: float = guest.position.z
 	for i in 5:
 		game.move_input.rpc_id(1, Vector2(0,-3), 0.0)
@@ -140,5 +146,5 @@ func client_test() -> void:
 	game.leave()
 	await create_timer(0.6).timeout
 	game.ui.join.pressed.emit()
-	check(await wait_for(func(): return game.actors.get_child_count() == 21), "Late join sees 19 NPC and 2 players")
+	check(await wait_for(func(): return game.actors.get_child_count() == 22), "Late join sees 20 NPC and 2 players")
 	check(await wait_for(func(): return game.actors.get_node("Player_1").model.current_weapon == 1), "Late join sees drawn USP")

@@ -6,6 +6,9 @@ const PAPER := Color("fff7e7")
 const LIGHT := Color("b9c9dd")
 const RED := Color("ff796a")
 var game
+var graphics_buttons: Array[Button] = []
+var quality_notice: Label
+var notice_left := 0.0
 var menu: Control
 var hud: Control
 var pause_panel: Control
@@ -116,6 +119,19 @@ func field(txt: String, x: int, width: int) -> LineEdit:
 	menu.add_child(f)
 	return f
 
+func quality_button(parent: Control, rect: Rect2) -> void:
+	var b := button(parent, "", rect)
+	b.add_theme_font_size_override("font_size", 17)
+	b.pressed.connect(game.cycle_quality)
+	graphics_buttons.append(b)
+
+func graphics_text(mode: String) -> void:
+	for b in graphics_buttons:
+		b.text = "Графика   ·   " + mode + "   F3"
+	quality_notice.text = "Графика   ·   " + mode
+	notice_left = 1.6 if game.active and not game.paused_input else 0.0
+	quality_notice.visible = notice_left > 0
+
 func build_menu() -> void:
 	menu.draw.connect(draw_menu)
 	label(menu, "СЕТЕВАЯ ИГРА     /     2–8 ИГРОКОВ", 106, 72, 15, GOLD)
@@ -142,6 +158,7 @@ func build_menu() -> void:
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var guide := button(menu, "Как играть", Rect2(44, 620, 145, 48))
 	guide.flat = true
+	quality_button(menu, Rect2(202,622,240,44))
 	guide.add_theme_font_size_override("font_size", 17)
 	guide.add_theme_color_override("font_color", LIGHT)
 	guide.add_theme_color_override("font_hover_color", GOLD)
@@ -182,18 +199,20 @@ func build_hud() -> void:
 	sidearm = label(panel(hud, Rect2(1006,24,250,46), Color("131b30e6")), "", 0, 12, 17, GOLD, 250)
 	status = label(hud, "", 320, 56, 25, GOLD, 640)
 	result = label(hud, "", 400, 394, 23, GOLD, 480)
-	for item in [result, status]:
+	quality_notice = label(hud, "", 320, 95, 19, GOLD, 640)
+	for item in [result, status, quality_notice]:
 		item.add_theme_color_override("font_outline_color", INK)
 		item.add_theme_constant_override("outline_size", 7)
 
 func build_pause() -> void:
 	panel(pause_panel,Rect2(-12,-12,1304,744), Color("0b152896"))
-	var p := panel(pause_panel,Rect2(418,189,444,342),INK)
+	var p := panel(pause_panel,Rect2(418,158,444,404),INK)
 	label(p,"Меню",0,35,32,PAPER,444)
 	label(p,"Матч продолжается",0,84,17,LIGHT,444)
 	button(p,"Продолжить",Rect2(42,137,360,52),true).pressed.connect(game.set_pause.bind(false))
 	button(p,"Как играть",Rect2(42,201,360,46)).pressed.connect(func(): help.show())
-	button(p,"Выйти в лобби",Rect2(42,259,360,46)).pressed.connect(game.leave)
+	quality_button(p, Rect2(42,260,360,46))
+	button(p,"Выйти в лобби",Rect2(42,319,360,46)).pressed.connect(game.leave)
 
 func build_help() -> void:
 	panel(help,Rect2(-12,-12,1304,744),Color("091125b4"))
@@ -245,8 +264,9 @@ func enter() -> void:
 func feedback(hit: int) -> void:
 	result.text = "АГЕНТ  +1" if hit == 1 else ("ЭТО БОТ!" if hit == -1 else "ПРОМАХ")
 	feedback_time = 0.8
+	result.show()
 
-func update_hud(bird: Node, actors: Node) -> void:
+func update_hud(bird: Node, actors: Node, elapsed: float) -> void:
 	var scores := []
 	for other in actors.get_children():
 		if other.is_player:
@@ -270,5 +290,7 @@ func update_hud(bird: Node, actors: Node) -> void:
 		hint.text = "ЛКМ   Выстрел        ПКМ   Спрятать        C   Перекат        Q   Укрытие        Space   Полёт        Esc   Меню"
 	else:
 		hint.text = "WASD   Ходьба      E   Клевать      C   Перекат      Q   Укрытие      Space   Полёт      ПКМ   Оружие      Esc   Меню"
-	feedback_time -= get_process_delta_time()
+	feedback_time -= elapsed
+	notice_left -= elapsed
+	quality_notice.visible = notice_left > 0
 	result.visible = feedback_time > 0.0

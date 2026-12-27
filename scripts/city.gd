@@ -75,17 +75,32 @@ func flush(index: int, mesh: PrimitiveMesh) -> void:
 	mat.vertex_color_is_srgb = true
 
 	mesh.material = mat
-	var batch := MultiMesh.new()
-	batch.transform_format = MultiMesh.TRANSFORM_3D
-	batch.use_colors = true
-	batch.mesh = mesh
-	batch.instance_count = batches[index].size()
-	for i in batch.instance_count:
-		batch.set_instance_transform(i, batches[index][i][0])
-		batch.set_instance_color(i, batches[index][i][1])
-	var group := MultiMeshInstance3D.new()
-	group.multimesh = batch
-	add_child(group)
+	# A world-sized MultiMesh renders all four blocks even when the camera
+	# only sees one. Give each neighbourhood its own culling bounds.
+	var cells := {}
+	for item in batches[index]:
+		var p: Vector3 = item[0].origin
+		var key := Vector2i(floori(p.x / 12.0), floori(p.z / 12.0))
+		if not cells.has(key):
+			cells[key] = []
+		cells[key].append(item)
+	for items in cells.values():
+		var batch := MultiMesh.new()
+		batch.transform_format = MultiMesh.TRANSFORM_3D
+		batch.use_colors = true
+		batch.mesh = mesh
+		batch.instance_count = items.size()
+		for i in batch.instance_count:
+			batch.set_instance_transform(i, items[i][0])
+			batch.set_instance_color(i, items[i][1])
+		var group := MultiMeshInstance3D.new()
+		group.multimesh = batch
+		# The ground and tree crowns already cast the broad shadows.
+		if index in [3, 5, 6]:
+			group.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if index == 5:
+			group.add_to_group("leaf_detail")
+		add_child(group)
 
 func paving() -> void:
 	# Dark asphalt strip outside the staggered granite courses.

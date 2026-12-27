@@ -8,6 +8,7 @@ const EYE := Vector3(0, 1.57, 0)
 const REST := Vector3(0, 0.42, 0)
 const Arms := preload("res://scripts/sidearms.gd")
 const Cover := preload("res://scripts/cover.gd")
+const Knockout := preload("res://scripts/knockout.gd")
 const Bot := preload("res://scripts/bot.gd")
 
 var game
@@ -43,6 +44,12 @@ var smoothed := Vector3.ZERO
 var smooth_yaw := 0.0
 var brain
 var pending := ""
+var was_dead := false
+var stunt_age := 0.0
+var pose_delta := 0.0
+var pose_distance := Vector3.ZERO
+var pose_turn := 0.0
+var pose_height := 0.0
 
 @onready var agent: NavigationAgent3D = $Agent
 @onready var model := $Model
@@ -198,14 +205,14 @@ func simulate(delta: float) -> void:
 	cooldown = maxf(0, cooldown - delta)
 	state_time = maxf(0, state_time - delta)
 	status_time = maxf(0, status_time - delta)
+	if dead:
+		if status_time > 0.00001:
+			Knockout.step(self, delta)
+		else:
+			respawn()
+		return
 	if status_time < 0.00001:
 		is_exposed = false
-		if dead and is_player:
-			position = game.spawn_point()
-			dead = false
-			apply_life()
-	if dead:
-		return
 	var motion: Vector3 = player_velocity(delta) if is_player else brain.step(self, delta)
 	if state != State.COVER:
 		cover_edge = false
@@ -241,29 +248,65 @@ func simulate(delta: float) -> void:
 	position.z = clampf(position.z, -19.2, 19.2)
 
 func update_hitbox() -> void:
-	var height := 0.72 if state == State.ROLL else 1.22
+	var height := 0.72 if dead or state == State.ROLL else 1.22
 	if not is_equal_approx($Hitbox.shape.height, height):
 		$Hitbox.shape.height = height
 		$Hitbox.position.y = height * 0.5
 
 func apply_life() -> void:
-	if dead:
+	if dead or was_dead:
 		model.reset_pose()
-	model.visible = not dead
-	$Contact.visible = not dead
+	was_dead = dead
+	stunt_age = 0.0
+	pose_delta = 0.0
+	pose_distance = Vector3.ZERO
+	pose_turn = 0.0
+	pose_height = 0.0
+	model.visible = true
+	$Contact.visible = true
 	collision_layer = 0 if dead else 2
+	update_hitbox()
+	if not dead:
+		smoothed = position
+		smooth_yaw = rotation.y
+		model.position = REST
+		model.rotation = Vector3.ZERO
 
-func die() -> void:
+func die(direction: Vector3) -> void:
+	if dead or not multiplayer.is_server():
+		return
 	dead = true
 	is_exposed = false
 	has_weapon = false
 	cover_normal = Vector3.ZERO
+	cover_edge = false
+	shoulder = 0.0
+	flight_time = 0.0
+	hold_flight = false
+	posture_side = -1.0 if direction.dot(basis.x) < 0.0 else 1.0
 	change(State.IDLE)
-	status_time = 3.0
-	velocity = Vector3.ZERO
+	status_time = Knockout.RESPAWN
 	shot = Vector2.INF
 	pending = ""
 	walk_input = Vector2.ZERO
+	apply_life()
+	Knockout.launch(self, direction)
+
+func respawn() -> void:
+	position = game.spawn_point()
+	velocity = Vector3.ZERO
+	dead = false
+	status_time = 0.0
+	input_lifetime = 0.0
+	hold_flight = false
+	walk_input = Vector2.ZERO
+	change(State.IDLE)
+	if is_player:
+		rotation.y = view_yaw
+	else:
+		rotation.y = randf_range(-PI, PI)
+		agent.target_position = position
+		brain = Bot.new(self)
 	apply_life()
 
 func camera_center(at: Vector3, right: Vector3) -> Vector3:
@@ -314,13 +357,11 @@ func shoot(angles: Vector2) -> void:
 		target = null
 	var result := 0
 	if target is CharacterBody3D and target != self and not target.dead:
+		target.die(-aim.z)
 		if target.is_player:
-			target.die()
 			score += 1
 			result = 1
 		else:
-			target.die()
-			target.queue_free()
 			is_exposed = true
 			is_pecking = false
 			status_time = 3.0
@@ -333,10 +374,8 @@ func shoot(angles: Vector2) -> void:
 func _process(delta: float) -> void:
 	if not game.active:
 		return
-	if model.visible == dead:
+	if was_dead != dead:
 		apply_life()
-	if dead:
-		return
 	if not multiplayer.is_server():
 		update_hitbox()
 	var snap := multiplayer.is_server() or smoothed.distance_squared_to(position) > 2.25
@@ -346,10 +385,40 @@ func _process(delta: float) -> void:
 	smoothed = smoothed.lerp(position, t)
 	smooth_yaw = lerp_angle(smooth_yaw, rotation.y, t)
 	model.rotation.y = angle_difference(rotation.y, smooth_yaw)
-	var travel := (smoothed - last_location).rotated(Vector3.UP, -smooth_yaw)
-	var yaw_rate := angle_difference(last_yaw, smooth_yaw) / maxf(delta, 0.001)
-	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
-	var y: float = model.animate(delta, CLIPS[state], state_time, has_weapon, is_exposed,
-		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
-	model.global_position = smoothed + REST + Vector3.UP * y
 	$Contact.global_position = smoothed + global_basis * Vector3(0, 0.008, 0.06)
+	if dead:
+		# Smooth the 30 Hz countdown between snapshots without rewinding.
+		var stamp := Knockout.RESPAWN - status_time
+		stunt_age = maxf(stunt_age, clampf(stunt_age + delta, stamp, stamp + 0.05))
+		model.visible = stunt_age < Knockout.HIDE_AT
+		$Contact.visible = model.visible
+		if model.visible:
+			Knockout.pose(model, stunt_age, posture_side)
+			model.global_position = smoothed + REST * model.scale.y
+		return
+	# Keep all positions at display rate. Only throttle distant, ordinary
+	# poses. The same rules apply to an undercover player and to an NPC.
+	pose_distance += smoothed - last_location
+	pose_turn += angle_difference(last_yaw, smooth_yaw)
+	pose_delta += delta
+	if game.local_bird != self and state in [State.IDLE, State.WALK, State.PECK] and not has_weapon and not is_exposed and model.last_clip == CLIPS[state] and model.draw_time == 0.0:
+		var cam := get_viewport().get_camera_3d()
+		if cam:
+			var dist_sq := cam.global_position.distance_squared_to(smoothed)
+			var interval := 0.0
+			if cam.is_position_behind(smoothed) and dist_sq > 4.0:
+				interval = 0.08
+			elif dist_sq > 196.0 or (game.quality == 0 and dist_sq > 81.0):
+				interval = 1.0 / 30.0
+			if pose_delta < interval:
+				model.global_position = smoothed + REST + Vector3.UP * pose_height
+				return
+	var travel := pose_distance.rotated(Vector3.UP, -smooth_yaw)
+	var yaw_rate := pose_turn / maxf(pose_delta, 0.001)
+	var ready := Cover.ready_weight(cover_normal, view_yaw) if state == State.COVER and has_weapon else 0.0
+	pose_height = model.animate(pose_delta, CLIPS[state], state_time, has_weapon, is_exposed,
+		weapon_id, aim_pitch, angle_difference(smooth_yaw, view_yaw), travel, posture_side, yaw_rate, cover_edge, ready)
+	model.global_position = smoothed + REST + Vector3.UP * pose_height
+	pose_turn = 0.0
+	pose_delta = 0.0
+	pose_distance = Vector3.ZERO

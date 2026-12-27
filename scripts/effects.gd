@@ -30,7 +30,7 @@ static func shot(world: Node3D, origin: Vector3, end: Vector3, result: int, supp
 		direction = Vector3.FORWARD
 	burst(fx, Vector3.ZERO, direction, false)
 	eject(fx, direction, suppressed)
-	if result == 1:
+	if result != 0:
 		burst(fx, end - origin, Vector3.UP, true)
 
 static func burst(parent: Node3D, offset: Vector3, direction: Vector3, feathers: bool) -> void:
