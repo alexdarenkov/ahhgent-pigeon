@@ -1,0 +1,500 @@
+[gd_scene load_steps=17 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/city.gd" id="2"]
+[ext_resource type="Script" path="res://scripts/ui.gd" id="3"]
+[ext_resource type="PackedScene" path="res://scenes/Bird.tscn" id="4"]
+[ext_resource type="NavigationMesh" path="res://world/plaza.tres" id="5"]
+
+[ext_resource type="PackedScene" path="res://scenes/Contact.tscn" id="9"]
+
+[sub_resource type="StandardMaterial3D" id="Stone"]
+albedo_color = Color(0.56, 0.406, 0.32, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Trim"]
+albedo_color = Color(1.00000, 0.88627, 0.68627, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Wall"]
+albedo_color = Color(0.81176, 0.52157, 0.36471, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Wood"]
+albedo_color = Color(0.72157, 0.33725, 0.20392, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Iron"]
+albedo_color = Color(0.15686, 0.27059, 0.32941, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="TreeBase"]
+albedo_color = Color(0.93725, 0.68235, 0.47451, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Leaves"]
+albedo_color = Color(0.32157, 0.52941, 0.32941, 1)
+roughness = 0.82
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
+sky_top_color = Color(0.26, 0.48, 0.71, 1)
+sky_horizon_color = Color(1.00000, 0.92941, 0.82353, 1)
+sky_curve = 0.19
+sun_angle_max = 10.0
+ground_horizon_color = Color(1.00000, 0.92941, 0.82353, 1)
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("SkyMat")
+
+[sub_resource type="Environment" id="Day"]
+background_mode = 2
+sky = SubResource("Sky")
+ambient_light_source = 3
+ambient_light_color = Color(1.00000, 0.95686, 0.98824, 1)
+ambient_light_energy = 0.82
+reflected_light_source = 2
+fog_enabled = true
+fog_light_color = Color(1.00000, 0.87451, 0.80784, 1)
+fog_density = 0.0012
+tonemap_mode = 3
+tonemap_exposure = 1.1
+ssao_enabled = true
+ssao_radius = 0.7
+ssao_intensity = 2.25
+ssil_enabled = true
+ssil_radius = 2.5
+ssil_intensity = 0.7
+glow_enabled = true
+glow_intensity = 0.45
+glow_bloom = 0.06
+volumetric_fog_enabled = true
+volumetric_fog_density = 0.0055
+volumetric_fog_albedo = Color(0.92, 0.88, 0.8, 1)
+volumetric_fog_length = 52.0
+volumetric_fog_ambient_inject = 0.45
+fog_sky_affect = 0.08
+
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Environment" type="WorldEnvironment" parent="."]
+environment = SubResource("Day")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+light_color = Color(1.00000, 0.803, 0.589, 1)
+light_energy = 2.15
+shadow_blur = 1.35
+light_angular_distance = 0.6
+shadow_normal_bias = 0.8
+shadow_enabled = true
+directional_shadow_max_distance = 62
+rotation = Vector3(-0.39, -0.89, 0)
+
+[node name="Region" type="NavigationRegion3D" parent="."]
+navigation_mesh = ExtResource("5")
+
+[node name="Floor" type="CSGBox3D" parent="Region"]
+size = Vector3(40, 0.36, 40)
+material = SubResource("Stone")
+use_collision = true
+position = Vector3(0, -0.18, 0)
+
+[node name="Side0" type="Node3D" parent="Region"]
+rotation = Vector3(0, 0, 0)
+
+[node name="Border" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(40, 1.2, 0.38)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 0.6, -19.81)
+
+[node name="Cap" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(40, 0.13, 0.53)
+material = SubResource("Trim")
+use_collision = true
+position = Vector3(0, 1.23, -19.81)
+
+[node name="Planter0" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(-12, 0.38, -14)
+
+[node name="Hedge0" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(-12, 1.024, -14)
+
+[node name="Trunk0" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(-12, 2.48, -14)
+
+[node name="Planter1" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(12, 0.38, -14)
+
+[node name="Hedge1" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(12, 1.024, -14)
+
+[node name="Trunk1" type="CSGBox3D" parent="Region/Side0"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(12, 2.48, -14)
+
+[node name="Side1" type="Node3D" parent="Region"]
+rotation = Vector3(0, 1.570796, 0)
+
+[node name="Border" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(40, 1.2, 0.38)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 0.6, -19.81)
+
+[node name="Cap" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(40, 0.13, 0.53)
+material = SubResource("Trim")
+use_collision = true
+position = Vector3(0, 1.23, -19.81)
+
+[node name="Planter0" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(-12, 0.38, -14)
+
+[node name="Hedge0" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(-12, 1.024, -14)
+
+[node name="Trunk0" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(-12, 2.48, -14)
+
+[node name="Planter1" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(12, 0.38, -14)
+
+[node name="Hedge1" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(12, 1.024, -14)
+
+[node name="Trunk1" type="CSGBox3D" parent="Region/Side1"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(12, 2.48, -14)
+
+[node name="Side2" type="Node3D" parent="Region"]
+rotation = Vector3(0, 3.141593, 0)
+
+[node name="Border" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(40, 1.2, 0.38)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 0.6, -19.81)
+
+[node name="Cap" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(40, 0.13, 0.53)
+material = SubResource("Trim")
+use_collision = true
+position = Vector3(0, 1.23, -19.81)
+
+[node name="Planter0" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(-12, 0.38, -14)
+
+[node name="Hedge0" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(-12, 1.024, -14)
+
+[node name="Trunk0" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(-12, 2.48, -14)
+
+[node name="Planter1" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(12, 0.38, -14)
+
+[node name="Hedge1" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(12, 1.024, -14)
+
+[node name="Trunk1" type="CSGBox3D" parent="Region/Side2"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(12, 2.48, -14)
+
+[node name="Side3" type="Node3D" parent="Region"]
+rotation = Vector3(0, 4.712389, 0)
+
+[node name="Border" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(40, 1.2, 0.38)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 0.6, -19.81)
+
+[node name="Cap" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(40, 0.13, 0.53)
+material = SubResource("Trim")
+use_collision = true
+position = Vector3(0, 1.23, -19.81)
+
+[node name="Planter0" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(-12, 0.38, -14)
+
+[node name="Hedge0" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(-12, 1.024, -14)
+
+[node name="Trunk0" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(-12, 2.48, -14)
+
+[node name="Planter1" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(3, 0.76, 3)
+material = SubResource("TreeBase")
+use_collision = true
+position = Vector3(12, 0.38, -14)
+
+[node name="Hedge1" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(2.84, 0.54, 2.84)
+material = SubResource("Leaves")
+use_collision = true
+position = Vector3(12, 1.024, -14)
+
+[node name="Trunk1" type="CSGBox3D" parent="Region/Side3"]
+size = Vector3(0.5, 2.5, 0.5)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(12, 2.48, -14)
+
+[node name="BenchLeft" type="Node3D" parent="Region"]
+position = Vector3(-5, 0, 2)
+rotation = Vector3(0, 0.418879, 0)
+
+[node name="FootA" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(0.15, 0.68, 0.8)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(-1.4, 0.34, 0)
+
+[node name="PostA" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(0.135, 1.24, 0.125)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(-1.4, 1, -0.411)
+
+[node name="FootB" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(0.15, 0.68, 0.8)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(1.4, 0.34, 0)
+
+[node name="PostB" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(0.135, 1.24, 0.125)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(1.4, 1, -0.411)
+
+[node name="Seat" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(3.85, 0.17, 1.02)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 0.69, 0)
+
+[node name="Back0" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(3.85, 0.291, 0.131)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 1.126, -0.348)
+
+[node name="Back1" type="CSGBox3D" parent="Region/BenchLeft"]
+size = Vector3(3.85, 0.291, 0.131)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 1.468, -0.348)
+
+[node name="BenchRight" type="Node3D" parent="Region"]
+position = Vector3(5, 0, -2)
+rotation = Vector3(0, -0.4363323, 0)
+
+[node name="FootA" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(0.15, 0.68, 0.8)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(-1.4, 0.34, 0)
+
+[node name="PostA" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(0.135, 1.24, 0.125)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(-1.4, 1, -0.411)
+
+[node name="FootB" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(0.15, 0.68, 0.8)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(1.4, 0.34, 0)
+
+[node name="PostB" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(0.135, 1.24, 0.125)
+material = SubResource("Iron")
+use_collision = true
+position = Vector3(1.4, 1, -0.411)
+
+[node name="Seat" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(3.85, 0.17, 1.02)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 0.69, 0)
+
+[node name="Back0" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(3.85, 0.291, 0.131)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 1.126, -0.348)
+
+[node name="Back1" type="CSGBox3D" parent="Region/BenchRight"]
+size = Vector3(3.85, 0.291, 0.131)
+material = SubResource("Wood")
+use_collision = true
+position = Vector3(0, 1.468, -0.348)
+
+[node name="Roof" type="CSGBox3D" parent="Region"]
+size = Vector3(8, 0.838, 4)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 0.419, 11.5)
+
+[node name="RoofTop" type="CSGBox3D" parent="Region"]
+size = Vector3(8.16, 0.142, 4.16)
+material = SubResource("Trim")
+use_collision = true
+position = Vector3(0, 0.909, 11.5)
+
+[node name="Parapet" type="CSGBox3D" parent="Region"]
+size = Vector3(8, 0.42, 0.28)
+material = SubResource("Wall")
+use_collision = true
+position = Vector3(0, 1.19, 13.33)
+
+[node name="Crumbs" type="Node3D" parent="."]
+
+[node name="Crumb01" type="Marker3D" parent="Crumbs"]
+position = Vector3(-9, 0, -8)
+
+[node name="Crumb02" type="Marker3D" parent="Crumbs"]
+position = Vector3(-7, 0, 6)
+
+[node name="Crumb03" type="Marker3D" parent="Crumbs"]
+position = Vector3(9, 0, -8)
+
+[node name="Crumb04" type="Marker3D" parent="Crumbs"]
+position = Vector3(7, 0, 8)
+
+[node name="Crumb05" type="Marker3D" parent="Crumbs"]
+position = Vector3(2, 0, 1)
+
+[node name="Crumb06" type="Marker3D" parent="Crumbs"]
+position = Vector3(-1, 0, -6)
+
+[node name="Crumb07" type="Marker3D" parent="Crumbs"]
+position = Vector3(3, 0, -11)
+
+[node name="Crumb08" type="Marker3D" parent="Crumbs"]
+position = Vector3(-11, 0, -1)
+
+[node name="Crumb09" type="Marker3D" parent="Crumbs"]
+position = Vector3(10, 0, 1)
+
+[node name="Crumb10" type="Marker3D" parent="Crumbs"]
+position = Vector3(-3, 0, 8)
+
+[node name="City" type="Node3D" parent="."]
+script = ExtResource("2")
+
+[node name="Lobby" type="Node3D" parent="."]
+
+[node name="Camera" type="Camera3D" parent="Lobby"]
+current = true
+fov = 39
+near = 0.05
+position = Vector3(0, 2.06, 13.95)
+rotation = Vector3(-0.1396263, 0, 0)
+
+[node name="Star" parent="Lobby" instance=ExtResource("4")]
+position = Vector3(0.72, 1.404, 11.22)
+rotation = Vector3(0, 2.408554, 0)
+
+
+[node name="Actors" type="Node3D" parent="."]
+
+[node name="Spawner" type="MultiplayerSpawner" parent="."]
+spawn_path = NodePath("../Actors")
+spawn_limit = 28
+
+[node name="UI" type="CanvasLayer" parent="."]
+script = ExtResource("3")
+
+[node name="KioskNorth" type="CSGBox3D" parent="Region"]
+size = Vector3(3, 2.92, 2)
+use_collision = true
+material = SubResource("Iron")
+position = Vector3(-8.4, 1.46, -5.8)
+
+[node name="CorniceNorth" type="CSGBox3D" parent="Region"]
+size = Vector3(3.54, 0.18, 2.54)
+use_collision = true
+material = SubResource("Iron")
+position = Vector3(-8.4, 3, -5.8)
+
+[node name="KioskSouth" type="CSGBox3D" parent="Region"]
+size = Vector3(3, 2.92, 2)
+use_collision = true
+material = SubResource("Iron")
+position = Vector3(8.4, 1.46, 5.8)
+
+[node name="CorniceSouth" type="CSGBox3D" parent="Region"]
+size = Vector3(3.54, 0.18, 2.54)
+use_collision = true
+material = SubResource("Iron")
+position = Vector3(8.4, 3, 5.8)
+
+[node name="Contact" parent="Lobby/Star" instance=ExtResource("9")]
+position = Vector3(0, -0.418, 0.06)

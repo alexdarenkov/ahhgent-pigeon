@@ -1,0 +1,49 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_Head.res" id="1_lvohb"]
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_LeftLeg.res" id="2_3a0cx"]
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_LeftWing.res" id="3_rg2p2"]
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_RightLeg.res" id="4_d6fft"]
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_RightWing.res" id="5_2wylt"]
+[ext_resource type="ArrayMesh" path="res://models/Pigeon_Tail.res" id="6_sugx7"]
+
+[node name="Bird" type="Node3D" unique_id=1365235800]
+
+[node name="Head" type="MeshInstance3D" parent="." unique_id=1805826439]
+mesh = ExtResource("1_lvohb")
+blend_shapes/Forage = 0.0
+blend_shapes/Nod = 0.0
+blend_shapes/Tuck = 0.0
+blend_shapes/CheckLeft = 0.0
+blend_shapes/CheckRight = 0.0
+blend_shapes/Low = 0.0
+
+[node name="LeftLeg" type="MeshInstance3D" parent="." unique_id=293746954]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.126576, -0.10356, -0.048052)
+mesh = ExtResource("2_3a0cx")
+blend_shapes/Stride = 0.0
+blend_shapes/Cross = 0.0
+blend_shapes/Lift = 0.0
+
+[node name="LeftWing" type="MeshInstance3D" parent="." unique_id=258811035]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.18752, 0.23632, -0.12306)
+mesh = ExtResource("3_rg2p2")
+blend_shapes/Fold = 0.0
+
+[node name="RightLeg" type="MeshInstance3D" parent="." unique_id=446221234]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.126576, -0.10356, 0.012892)
+mesh = ExtResource("4_d6fft")
+blend_shapes/Stride = 0.0
+blend_shapes/Cross = 0.0
+blend_shapes/Lift = 0.0
+
+[node name="RightWing" type="MeshInstance3D" parent="." unique_id=201667108]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.18752, 0.23632, -0.12306)
+mesh = ExtResource("5_2wylt")
+blend_shapes/Fold = 0.0
+blend_shapes/Reach = 0.0
+
+[node name="Tail" type="MeshInstance3D" parent="." unique_id=1825091050]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.07426, 0.29886)
+mesh = ExtResource("6_sugx7")
+blend_shapes/Fold = 0.0

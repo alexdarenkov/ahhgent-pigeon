@@ -1,0 +1,12 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://models/Glock18_Frame.res" id="1_7fw43"]
+[ext_resource type="ArrayMesh" path="res://models/Glock18_Slide.res" id="2_o5a2a"]
+
+[node name="Glock18" type="Node3D" unique_id=1072309129]
+
+[node name="Frame" type="MeshInstance3D" parent="." unique_id=1081954152]
+mesh = ExtResource("1_7fw43")
+
+[node name="Slide" type="MeshInstance3D" parent="." unique_id=1854133830]
+mesh = ExtResource("2_o5a2a")

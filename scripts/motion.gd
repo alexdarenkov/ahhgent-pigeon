@@ -1,0 +1,168 @@
+extends RefCounted
+
+# One phase per pair of steps. Travel is the displacement of the interpolated
+# model in its own axes, so there is no extra motion stream over the network.
+const CYCLE := 0.78
+const ROLL_DURATION := 0.4
+var phase := 0.0
+var clock := 0.0
+var stride := 0.0
+var recent_speed := 0.0
+var still_time := 0.0
+var travel_dir := Vector3.FORWARD
+var dip := 0.0
+var spread := 0.0
+var cover := 0.0
+var cover_side := 1.0
+var turn := 0.0
+var look := 0.0
+var roll := 0.0
+var landing := 0.0
+var compression := 0.0
+var curl := 0.0
+var shoulder := 1.0
+var rolling := false
+var wall_hit := 0.0
+var previous := ""
+
+func advance(delta: float, clip: String, remaining: float, travel: Vector3,
+		side: float, yaw_rate: float, armed: bool) -> void:
+	clock += delta
+	var ground := clip in ["WALK", "COVER", "AIMING"]
+	travel.y = 0.0
+	var distance := travel.length() if ground and travel.length_squared() < 0.25 else 0.0
+	if distance > 0.0001:
+		travel_dir = travel / distance
+		phase = fposmod(phase + distance / CYCLE, 1.0)
+	# At high refresh rates the host can render twice between physics ticks.
+	# Keep the weight steady but only advance the phase on actual travel.
+	still_time += delta
+	if distance > 0.0001:
+		recent_speed = distance / maxf(still_time, 0.001)
+		still_time = 0.0
+	elif still_time > 0.035 or not ground:
+		recent_speed = 0.0
+		still_time = 0.0
+	var moving := clampf(recent_speed / 0.85, 0.0, 1.0)
+	stride = move_toward(stride, moving, delta * (11.0 if ground else 15.0))
+	dip = move_toward(dip, float(clip == "PECK"), delta * 11.0)
+	spread = move_toward(spread, float(clip == "FLIGHT"), delta * 7.0)
+	turn = lerpf(turn, clampf(yaw_rate * 0.09, -1, 1), 1.0 - exp(-14 * delta))
+	if clip == "COVER":
+		cover_side = side
+		if previous != "COVER":
+			wall_hit = 1.0
+	wall_hit = maxf(0, wall_hit - delta * 3.4)
+	cover = move_toward(cover, float(clip == "COVER"), delta * 5.8)
+	# The eyes lead a change of direction. When pressed to a wall the bird
+	# looks away from the wall, with brief checks along the escape route.
+	var glance := -turn * 0.63
+	if clip == "COVER":
+		var check := smoothstep(0.02, 0.78, sin(clock * 2.9))
+		glance = cover_side * (0.94 - check * 0.65)
+	elif clip == "IDLE":
+		glance += 0.37 * sin(clock * 2.1) * smoothstep(0.1, 0.8, sin(clock * 1.45))
+	if armed:
+		glance *= 0.18
+	look = lerpf(look, glance, 1.0 - exp(-16 * delta))
+	rolling = clip == "ROLL"
+	if rolling:
+		var server_phase := clampf(1.0 - remaining / ROLL_DURATION, 0.0, 1.0)
+		# Interpolate the 30 Hz samples and never unwind a completed turn.
+		if previous != "ROLL":
+			roll = server_phase
+			shoulder = side
+		else:
+			roll = maxf(roll, clampf(roll + delta / ROLL_DURATION, server_phase, minf(1.0, server_phase + 0.09)))
+		landing = 0.0
+	else:
+		if previous == "ROLL" or previous == "FLIGHT":
+			landing = 1.0
+		landing = maxf(0, landing - delta * 3.8)
+		roll = 0.0
+	curl = smoothstep(0.02, 0.27, roll) * (1.0 - smoothstep(0.74, 1.0, roll))
+	compression = 0.093 * landing * landing + 0.053 * sin(wall_hit * PI)
+	previous = clip
+
+func pose(rig: Node3D, rest: Dictionary, draw: float, kick: float, wind: float) -> float:
+	var body: Node3D = rig.get_node("Body")
+	var head: MeshInstance3D = body.get_node("Head")
+	var tail: MeshInstance3D = body.get_node("Tail")
+	var brace := smoothstep(0, 1, cover)
+	var weight := stride * (1.0 - curl) * (1.0 - dip)
+	var swing := sin(phase * TAU) * weight
+	var lift := absf(swing)
+	var lean := -turn * 0.105 * (1.0 - brace) - cover_side * brace * 0.095
+	var crouch := brace * 0.084 + draw * 0.028 + compression + wind * 0.035
+	var bounce := lift * 0.034 - crouch + 0.006 * sin(clock * 3.6) * (1.0 - weight)
+	var gait := fposmod(phase * 2.0, 1.0)
+	var nod := (1.0 - smoothstep(0.1, 0.8, gait) + smoothstep(0.8, 1.0, gait)) * weight
+	head.set_blend_shape_value(0, dip * (0.94 + 0.06 * cos(clock * 17)))
+	head.set_blend_shape_value(1, nod * (1.0 - 0.6 * draw) + 0.28 * brace)
+	head.set_blend_shape_value(2, curl)
+	head.set_blend_shape_value(3, maxf(0, -look) * (1.0 - curl - dip))
+	head.set_blend_shape_value(4, maxf(0, look) * (1.0 - curl - dip))
+	head.set_blend_shape_value(5, (0.61 * brace + 0.18 * draw + 0.3 * wind) * (1.0 - curl))
+	rig.rotation.x = -PI/4 * dip
+	var pitch := -0.076 * weight - 0.09 * brace + 0.046 * kick - landing * 0.14
+	var sway := (swing * 0.059 + lean + 0.1 * wind) * (1.0 - curl)
+	var twist := swing * 0.046 + wind * 0.19 - draw * 0.087
+	var torso := Basis.from_euler(Vector3(pitch, twist, sway))
+	var tuck := 0.0
+	if rolling:
+		# Plant, dip onto one shoulder, pass over the back and push off.
+		var spin := smoothstep(0.07, 0.955, roll)
+		var bank := 0.49 * shoulder * curl
+		torso = Basis(Vector3.BACK, bank) * Basis(Vector3.RIGHT, -TAU * spin) * torso
+		tuck = sin(PI * smoothstep(0.0, 0.34, roll))
+		# Lower the centre through the shoulder contact, then rise onto the feet.
+		var push := smoothstep(0.14, 0.27, roll) * (1.0 - smoothstep(0.27, 0.405, roll))
+		var recovery := smoothstep(0.66, 0.79, roll) * (1.0 - smoothstep(0.79, 0.88, roll))
+		bounce = -0.077 * tuck + 0.026 * curl - 0.074 * smoothstep(0.79, 1.0, roll)
+		bounce -= 0.087 * push + 0.045 * recovery
+	# The roll rotates the tucked mesh, leaving the physics and camera upright.
+	body.basis = torso.scaled_local(Vector3(1, 1.0 - 0.09 * curl, 1.0 - 0.13 * curl))
+	body.position = Vector3(0.033 * swing + 0.092 * shoulder * curl, 0, kick * 0.029)
+	tail.set_blend_shape_value(0, curl)
+	tail.rotation = Vector3(-0.10 * weight - 0.17 * brace - 0.23 * spread - 0.15 * crouch,
+		-swing * 0.105 - turn * 0.12, -sway * 0.52)
+	for side in [-1, 1]:
+		var leg: MeshInstance3D = body.get_node("LeftLeg" if side < 0 else "RightLeg")
+		var wing: MeshInstance3D = body.get_node("LeftWing" if side < 0 else "RightWing")
+		foot(leg, rest[leg], side, weight, bounce, body)
+		wing_pose(wing, side, swing, wind, brace, draw)
+	return bounce - dip * 0.14
+
+func foot(leg: MeshInstance3D, base: Transform3D, side: float, weight: float,
+		bounce: float, body: Node3D) -> void:
+	var t := fposmod(phase + (0.5 if side < 0 else 0.0), 1.0)
+	# The support foot moves back at ground speed. The other foot lifts,
+	# travels past it and lands toe-first without translating the hip.
+	var air := maxf(0.0, (t - 0.5) * 2.0)
+	var reach := (0.25 - t if t <= 0.5 else smoothstep(0, 1, air) * 0.5 - 0.25) * CYCLE
+	var step := travel_dir * reach * weight
+	var arc := sin(PI * air) * weight
+	var ground := (1.0 - curl) * (1.0 - spread)
+	var ankle := base.origin + Vector3.DOWN * 0.305
+	var fix := body.transform.affine_inverse() * (ankle + Vector3.DOWN * bounce) - ankle
+	var lateral := (step.x + side * 0.032 * cover + fix.x) * ground
+	var fore := (step.z + fix.z + side * 0.04 * cover) * ground
+	var vertical := (0.105 * arc + fix.y + (0.17 + 0.09 * (1.0 - smoothstep(0.2, 0.4, roll))) * curl) * ground
+	leg.set_blend_shape_value(0, clampf(-fore / 0.24, -1.0, 1.0))
+	leg.set_blend_shape_value(1, clampf(lateral / 0.24, -1.0, 1.0))
+	leg.set_blend_shape_value(2, clampf(vertical / 0.18, -0.5, 1.0))
+	leg.position = base.origin + Vector3(-side * 0.047 * curl, dip * 0.14 + 0.085 * spread + curl * 0.08, 0.086 * spread)
+	leg.position = leg.position.rotated(Vector3.RIGHT, PI/4 * dip)
+	leg.rotation = Vector3(PI/4 * dip - 0.83 * spread - 1.12 * curl - arc * 0.145,
+		-side * cover * 0.21, 0)
+
+func wing_pose(wing: MeshInstance3D, side: float, swing: float, wind: float,
+		brace: float, draw: float) -> void:
+	if not wing.visible:
+		return
+	var opening := 0.21 * wind if side > 0 else 0.09 * draw + 0.14 * wind
+	var feather := swing * 0.075 - 0.14 * brace + 0.069 * landing
+	var yaw := side * (spread * 1.47 + opening + swing * side * 0.025)
+	var tilt := side * (spread * (0.28 + 0.8 * sin(clock * 22)) + 0.024 * sin(clock * 3.6) - curl * 0.12)
+	wing.set_blend_shape_value(0, curl)
+	wing.basis = Basis(Vector3.BACK, tilt) * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, feather)

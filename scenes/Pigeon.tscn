@@ -1,0 +1,125 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/pigeon.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/controls.gd" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/PigeonVisual.tscn" id="3"]
+
+[ext_resource type="PackedScene" path="res://scenes/Contact.tscn" id="9"]
+
+[sub_resource type="CapsuleShape3D" id="Hitbox"]
+resource_local_to_scene = true
+radius = 0.35
+height = 1.22
+
+[sub_resource type="SphereShape3D" id="CameraBall"]
+radius = 0.12
+
+[sub_resource type="SceneReplicationConfig" id="State"]
+properties/0/path = NodePath(".:position")
+properties/0/spawn = true
+properties/0/replication_mode = 1
+properties/1/path = NodePath(".:rotation")
+properties/1/spawn = true
+properties/1/replication_mode = 1
+properties/2/path = NodePath(".:is_pecking")
+properties/2/spawn = true
+properties/2/replication_mode = 1
+properties/3/path = NodePath(".:has_weapon")
+properties/3/spawn = true
+properties/3/replication_mode = 1
+properties/4/path = NodePath(".:is_exposed")
+properties/4/spawn = true
+properties/4/replication_mode = 1
+properties/5/path = NodePath(".:dead")
+properties/5/spawn = true
+properties/5/replication_mode = 1
+properties/6/path = NodePath(".:score")
+properties/6/spawn = true
+properties/6/replication_mode = 1
+properties/7/path = NodePath(".:status_time")
+properties/7/spawn = true
+properties/7/replication_mode = 1
+
+properties/8/path = NodePath(".:state")
+properties/8/spawn = true
+properties/8/replication_mode = 1
+properties/9/path = NodePath(".:state_time")
+properties/9/spawn = true
+properties/9/replication_mode = 1
+properties/10/path = NodePath(".:cover_normal")
+properties/10/spawn = true
+properties/10/replication_mode = 1
+properties/11/path = NodePath(".:shoulder")
+properties/11/spawn = true
+properties/11/replication_mode = 1
+properties/12/path = NodePath(".:flight_time")
+properties/12/spawn = true
+properties/12/replication_mode = 1
+
+properties/13/path = NodePath(".:weapon_id")
+properties/13/spawn = true
+properties/13/replication_mode = 1
+properties/14/path = NodePath(".:aim_pitch")
+properties/14/spawn = true
+properties/14/replication_mode = 1
+properties/15/path = NodePath(".:view_yaw")
+properties/15/spawn = true
+properties/15/replication_mode = 1
+
+properties/16/path = NodePath(".:posture_side")
+properties/16/spawn = true
+properties/16/replication_mode = 1
+
+[node name="Pigeon" type="CharacterBody3D"]
+script = ExtResource("1")
+collision_layer = 2
+collision_mask = 1
+
+[node name="Hitbox" type="CollisionShape3D" parent="."]
+shape = SubResource("Hitbox")
+position = Vector3(0, 0.61, 0)
+
+[node name="Model" parent="." instance=ExtResource("3")]
+position = Vector3(0, 0.42, 0)
+
+[node name="Agent" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.32
+target_desired_distance = 0.38
+radius = 0.35
+height = 1.22
+path_height_offset = 0.0
+
+[node name="Sync" type="MultiplayerSynchronizer" parent="."]
+replication_interval = 0.033
+replication_config = SubResource("State")
+
+[node name="Controls" type="Node" parent="."]
+script = ExtResource("2")
+
+[node name="Pivot" type="Node3D" parent="."]
+top_level = true
+position = Vector3(0, 1.57, 0)
+
+[node name="Arm" type="SpringArm3D" parent="Pivot"]
+spring_length = 3.95
+shape = SubResource("CameraBall")
+collision_mask = 1
+margin = 0.04
+
+[node name="Camera" type="Camera3D" parent="Pivot/Arm"]
+fov = 64
+near = 0.04
+
+[node name="Ray" type="RayCast3D" parent="Pivot/Arm/Camera"]
+target_position = Vector3(0, 0, -64)
+collision_mask = 3
+enabled = false
+
+[node name="WallProbe" type="RayCast3D" parent="."]
+position = Vector3(0, 0.53, 0)
+target_position = Vector3(0, 0, -0.88)
+collision_mask = 1
+enabled = false
+
+[node name="Contact" parent="." instance=ExtResource("9")]
+position = Vector3(0, 0.008, 0.06)

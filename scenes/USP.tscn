@@ -1,0 +1,12 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://models/USP_Frame_001.res" id="1_5awnm"]
+[ext_resource type="ArrayMesh" path="res://models/USP_Slide_001.res" id="2_3fg6u"]
+
+[node name="USP" type="Node3D" unique_id=235799683]
+
+[node name="Frame" type="MeshInstance3D" parent="." unique_id=1022419107]
+mesh = ExtResource("1_5awnm")
+
+[node name="Slide" type="MeshInstance3D" parent="." unique_id=180061987]
+mesh = ExtResource("2_3fg6u")
